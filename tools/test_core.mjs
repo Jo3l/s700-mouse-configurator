@@ -424,8 +424,17 @@ check("macro is not offered as an editable option", mb.action === null);
     { kind: "key", usage: 0x14, delay: 10 }, { kind: "delay", ms: 300 },
   ] };
   const mi = applyEdits(liftedImage(), { buttons: { 9: "xmm" } }, [mixed]);
-  check("delay: 300 ms between two taps (150 units each)",
-    hx(mi, 0x400, 14) === "01 00 83 14 0a 14 96 00 83 14 0a 14 96 00", hx(mi, 0x400, 14));
+  check("delay: 300 ms between two taps, split 127 + 23 units",
+    hx(mi, 0x400, 18) === "01 00 83 14 0a 14 7f 00 17 00 83 14 0a 14 7f 00 17 00", hx(mi, 0x400, 18));
+  // a pause step never carries 0x80 or more in its first byte: from 0x81 the
+  // firmware reads an opcode and the pause is dropped. The vendor splits a
+  // second into four `7f 00` for the same reason.
+  check("delay: a 1000 ms pause is four steps, all under 0x80",
+    JSON.stringify(g6.delayChunks({ ms: 1000 })) === "[127,127,127,119]", JSON.stringify(g6.delayChunks({ ms: 1000 })));
+  check("delay: 100 ms is a single step of 50 units",
+    JSON.stringify(g6.delayChunks({ ms: 100 })) === "[50]", JSON.stringify(g6.delayChunks({ ms: 100 })));
+  check("delay: a 300 ms pause is 2 orders, not 1",
+    g6.macroOrders([{ kind: "delay", ms: 300 }]) === 2, String(g6.macroOrders([{ kind: "delay", ms: 300 }])));
   check("delay: both waits read back as 300 ms", (() => {
     const flow = parseMacroFlow(mi, MEDIA_SLOT[9]);
     return flow && flow.steps.filter(st => st.kind === "delay").map(st => st.ms).join(",") === "300,300";
@@ -449,13 +458,14 @@ check("macro is not offered as an editable option", mb.action === null);
     tap(0x1a, 10)];
   const m = { id: "mU", name: "cta", repeat: "on", count: 1, steps };
   const img = applyEdits(liftedImage(), { buttons: { 9: "xmU" } }, [m]);
-  check("user macro: 48 B, the taps are 4 B with no 00 00 inside",
-    hx(img, 0x400, 48) ===
-      "01 00 83 1a 64 1a 96 00 83 3e 64 3e 96 00 81 f3 01 f3 96 00 83 3f 64 3f 96 00 " +
-      "81 f3 01 f3 96 00 83 40 64 40 96 00 81 f3 01 f3 96 00 83 1a 0a 1a",
-    hx(img, 0x400, 48));
-  check("user macro: the type counts 23 orders, not 14 steps",
-    hx(img, 0xdc, 10) === "01 17 ff 00 00 00 04 00 0a 00", hx(img, 0xdc, 10));
+  check("user macro: 62 B, 4 B taps and every 300 ms pause split in two steps",
+    hx(img, 0x400, 62) ===
+      "01 00 83 1a 64 1a 7f 00 17 00 83 3e 64 3e 7f 00 17 00 81 f3 01 f3 7f 00 " +
+      "17 00 83 3f 64 3f 7f 00 17 00 81 f3 01 f3 7f 00 17 00 83 40 64 40 7f 00 " +
+      "17 00 81 f3 01 f3 7f 00 17 00 83 1a 0a 1a",
+    hx(img, 0x400, 62));
+  check("user macro: the type counts 30 orders (5 taps, 3 clicks, 14 pause steps)",
+    hx(img, 0xdc, 10) === "01 1e ff 00 00 00 04 00 0a 00", hx(img, 0xdc, 10));
   check("user macro: it reads back step for step", (() => {
     const flow = parseMacroFlow(img, MEDIA_SLOT[9]);
     return flow.steps.length === steps.length &&
@@ -486,9 +496,10 @@ check("macro is not offered as an editable option", mb.action === null);
   })(), r.steps.filter(st => st.kind === "delay").map(st => st.ms).join(","));
   // the stream that was pasted came from a build that wrote 6 B taps; the same
   // steps now come out with 4 B taps and the type counts their orders
-  const NEW = "01 00 83 1a 64 1a 96 00 83 3e 64 3e 96 00 81 f3 96 00 83 3f 64 3f 96 00 " +
-              "81 f3 96 00 83 40 64 40 96 00 81 f3 96 00 83 1a 0a 1a";
-  check("text: it comes back in the measured shape (4 B taps)",
+  const NEW = "01 00 83 1a 64 1a 7f 00 17 00 83 3e 64 3e 7f 00 17 00 81 f3 7f 00 17 00 " +
+              "83 3f 64 3f 7f 00 17 00 81 f3 7f 00 17 00 83 40 64 40 7f 00 17 00 81 f3 " +
+              "7f 00 17 00 83 1a 0a 1a";
+  check("text: it comes back in the measured shape (4 B taps, pauses split)",
     hex(g6.macroFlow({ repeat: "on", count: r.count, steps: r.steps })).replace(/ /g, "") ===
       NEW.replace(/ /g, ""), hex(g6.macroFlow({ repeat: "on", count: r.count, steps: r.steps })));
   // the same bytes without separators, with 0x prefixes or with commas

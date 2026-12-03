@@ -513,6 +513,16 @@ export const MOUSE_NAME = { left: "Left", middle: "Middle", right: "Right" };
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(Number(v) || 0)));
 
+// A pause of `ms` in the 2 ms units the mouse counts with, in chunks the
+// firmware accepts. 0x7f is the ceiling: 127 × 2 = 254 ms.
+export const DELAY_MAX_UNITS = 0x7f;
+export function delayChunks(st) {
+  const units = Math.round(Math.max(0, Number(st && st.ms) || 0) / 2);
+  const out = [];
+  for (let left = units; left > 0; left -= DELAY_MAX_UNITS) out.push(Math.min(left, DELAY_MAX_UNITS));
+  return out;              // [] = a 0 ms pause, which is not written at all
+}
+
 export function wireStep(st) {
   const kind = st.kind || "key";
   if (kind === "key") {
@@ -550,10 +560,12 @@ export function wireStep(st) {
   // `dly2_left` gives `01 00 01 00 81 f1`, and `dly200` `01 00 64 00`. The old
   // `00 <ms/2> 00` was one byte too wide, which pushed every step after the
   // first pause out of alignment (the mouse ran the taps and skipped the waits).
-  if (kind === "delay") {
-    const v = clamp((Number(st.ms) || 0) / 2, 0, 0xff);
-    return [v & 0xff, (v >> 8) & 0xff];
-  }
+  // A pause is a bare 2-byte value in units of 2 ms, and its low byte must stay
+  // under 0x80: from 0x81 up the firmware reads an opcode (the press family is
+  // 0x81-0x86) and the pause is dropped. The vendor hits the same wall and
+  // splits: the `hold1step`/`runmacro` probes ask for a second and the tool
+  // writes four `7f 00` (4 × 254 ms). So a long pause becomes several steps.
+  if (kind === "delay") return delayChunks(st).flatMap(v => [v, 0x00]);
   return [];
 }
 
@@ -573,6 +585,7 @@ export function macroFlow(m) {
 // F6 (15 declared, 20 real orders → it stopped 10 bytes early).
 export const macroOrders = steps => (steps || []).reduce((n, st) => {
   const kind = st.kind || "key";
+  if (kind === "delay") return n + delayChunks(st).length;   // one order per chunk written
   const two = (kind === "key" && !st.dir) || (kind === "mouse" && st.dir !== "down" && st.dir !== "up");
   return n + (two ? 2 : 1);
 }, 0);

@@ -388,7 +388,7 @@ followed by variable-length elements:
 | `01 f6 <x16> <y16>` | move, signed int16 |
 | `81 f8 <v16>` / `01 f8 <v16>` | DPI set / restore, 4 B: `v` = dpi/200 in the same 16-bit field the `.dat` keeps in its bytes 2–3 (`81 f8 04 00` = 800) |
 | `01 f9 <…>` | LED step (payload not decoded, read-only in the configurator) |
-| `<ms/2 u16>` | delay, **2 B with no opcode in front**, uint16 LE in 2 ms units: `32 00` = 100 ms, `96 00` = 300 ms. Measured with delay-only macros (`dly100` → `01 00 32 00` after the counter, `dly200` → `01 00 64 00`, `dly2_left` → `01 00 01 00 81 f1`). The `00 <ms/2> 00` of the first notes was one byte too wide: it was the `00` that closes the 4-byte DPI step read as the delay's opcode |
+| `<units u16>` | delay, **2 B with no opcode in front**, uint16 LE in units of 2 ms, **low byte under `0x80`**: `32 00` = 100 ms, `01 00` = 2 ms. From `0x81` up the firmware reads a press opcode (that family is `0x81`–`0x86`) and the pause is **dropped**, so one step carries at most `7f 00` = 254 ms and a longer pause is several steps. The vendor hits the same ceiling: the `hold1step`/`runmacro` probes ask for a second and the tool writes **four `7f 00`**. Writing `96 00` for 300 ms was a mistake with that exact symptom — the keys came out with no pause at all. Measured otherwise with delay-only macros (`dly100` → `01 00 32 00` after the counter, `dly200` → `01 00 64 00`, `dly2_left` → `01 00 01 00 81 f1`). The `00 <ms/2> 00` of the first notes was one byte too wide: it was the `00` that closes the 4-byte DPI step read as the delay's opcode |
 
 Keys are **HID usages** (`0x04` A, `0x14` Q, `0x1A` W, `0xE1` LShift). The vendor's `.dat` stores
 Windows virtual-key codes and converts them when it uploads the flow (§5-quinquies).

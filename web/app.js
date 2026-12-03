@@ -992,6 +992,12 @@ function renderMacroForm() {
     };
 
     const fields = [];
+    const hint = text => {
+      const s = document.createElement("span");
+      s.className = "mono hint";
+      s.textContent = text;
+      return s;
+    };
     const msLabel = () => {
       const s = document.createElement("span");
       s.className = "mono";
@@ -1089,10 +1095,15 @@ function renderMacroForm() {
       chk.append(cb, document.createTextNode("restore"));
       fields.push(sel, chk);
     } else if (kind === "delay") {
+      // the mouse takes at most 254 ms per step (a bigger value would be read as
+      // an opcode), so a longer pause is written as several steps and the row
+      // says so instead of silently changing the count
+      const chunks = g6.delayChunks(st).length;
       fields.push(
-        num(st.ms ?? 10, 0, 510, 2, "Milliseconds to wait",
-          v => editMacro(m.id, mm => { mm.steps[i].ms = Math.max(0, Math.min(510, Math.round(v) || 0)); })),
-        msLabel());
+        num(st.ms ?? 10, 0, 4000, 2, "Milliseconds to wait",
+          v => editMacro(m.id, mm => { mm.steps[i].ms = Math.max(0, Math.min(4000, Math.round(v) || 0)); })),
+        msLabel(),
+        chunks > 1 ? hint(`×${chunks} steps of ≤254 ms`) : "");
     }
 
     const move = (delta, glyph, title) => {

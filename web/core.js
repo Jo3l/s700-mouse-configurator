@@ -128,6 +128,9 @@ export function readSteps(mem, start, end) {
     // record header is `01 <type> ff`; the only collision is a 2 ms delay
     // (`01 00` too), which is a no-op anyway and is read as a flow end.
     if (t === 0x01 && u === 0x00 && (mem[p + 2] === 0x83 || mem[p + 2] === 0x85)) {
+      // `01 00` before a tap is the counter of the next flow when two flows sit
+      // back to back (the block is packed, no padding between them), or a 2 ms
+      // pause, which is a no-op. A real header is `01 <type> ff`.
       if (steps.length) break;
       p += 2; continue;
     }
@@ -181,8 +184,13 @@ export function readSteps(mem, start, end) {
       steps.push({ kind: "delay", ms: mem[p + 1] * 2 });
       p += 3;
     } else if (u === 0x00) {
-      // the measured shape: the delay is a bare uint16 LE in 2 ms units, 2 B
-      steps.push({ kind: "delay", ms: (t | (mem[p + 1] << 8)) * 2 });
+      // the measured shape: the delay is a bare uint16 LE in 2 ms units, 2 B.
+      // A pause over 254 ms is written as several of these, so back-to-back
+      // delays are added up: what the user set is what they see again.
+      const ms = (t | (mem[p + 1] << 8)) * 2;
+      const last = steps[steps.length - 1];
+      if (last && last.kind === "delay") last.ms += ms;
+      else steps.push({ kind: "delay", ms });
       p += 2;
     } else break;
   }
