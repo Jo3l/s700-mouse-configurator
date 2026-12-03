@@ -115,8 +115,11 @@ export function parseMacroFlow(mem, slot) {
     // `00 00` is padding: a delay step carries its value in between, and the
     // block is zero-padded up to the next multiple of 8
     if (t === 0x00 && u === 0x00) break;
-    // `01 00` after a step is the header of the next record, not part of this
-    // flow: without this an 8 B tap swallowed the neighbouring flows
+    // `01 00` right before a `83`/`85`: the legacy prefix of the old
+    // fixed-width flows at the start of a flow, and the beginning of the NEXT
+    // flow when the block is packed tight (two taps back to back). A real
+    // record header is `01 <type> ff`; the only collision is a 2 ms delay
+    // (`01 00` too), which is a no-op anyway and is read as a flow end.
     if (t === 0x01 && u === 0x00 && (mem[p + 2] === 0x83 || mem[p + 2] === 0x85)) {
       if (steps.length) break;
       p += 2; continue;
@@ -143,8 +146,10 @@ export function parseMacroFlow(mem, slot) {
       steps.push({ kind: "mouse", button, dir: t === 0x81 ? "down" : "up" });
       p += 2;
     } else if ((t === 0x81 || t === 0x01) && u === 0xf8) {
-      steps.push({ kind: "dpi", dpi: mem[p + 2] * 200, reset: t === 0x01 });
-      p += 3;
+      // `81 f8 <v16>`: 4 B, the value is the same 16-bit field of the .dat
+      const v = mem[p + 2] | (mem[p + 3] << 8);
+      steps.push({ kind: "dpi", dpi: v * 200, reset: t === 0x01 });
+      p += 4;
     } else if (t === 0x01 && u === 0xf6) {
       const x = mem[p + 2] | (mem[p + 3] << 8), y = mem[p + 4] | (mem[p + 5] << 8);
       steps.push({ kind: "move", x: x << 16 >> 16, y: y << 16 >> 16 });
@@ -153,8 +158,13 @@ export function parseMacroFlow(mem, slot) {
       steps.push({ kind: "led" });
       p += 4;
     } else if (t === 0x00) {
+      // images written before the delay fix: `00 <ms/2> 00`, 3 B
       steps.push({ kind: "delay", ms: mem[p + 1] * 2 });
       p += 3;
+    } else if (u === 0x00) {
+      // the measured shape: the delay is a bare uint16 LE in 2 ms units, 2 B
+      steps.push({ kind: "delay", ms: (t | (mem[p + 1] << 8)) * 2 });
+      p += 2;
     } else break;
   }
   const mode = (mem[slot + 6] & 0x80) ? "click" : ((mem[slot + 1] & 0x80) ? "release" : "on");

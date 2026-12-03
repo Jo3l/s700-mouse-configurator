@@ -1,7 +1,7 @@
 // Decode the memory image the vendor tool wrote and check the config view.
 import { readFileSync } from "node:fs";
 import * as g6 from "../web/g6.js";
-import { readConfig, readLed, planWrites, applyEdits, applyLed, settingsForCode, DPI_CHOICES, MEDIA_CHOICES, arenaUsage } from "../web/core.js";
+import { readConfig, readLed, planWrites, applyEdits, applyLed, settingsForCode, DPI_CHOICES, MEDIA_CHOICES, arenaUsage, parseMacroFlow } from "../web/core.js";
 import { LED_EFFECTS, LED_DIRECTIONS, LED_REACT_NAMES } from "../web/g6.js";
 import { MEDIA_SLOT, MEDIA } from "../web/g6.js";
 
@@ -141,7 +141,11 @@ check("macro is not offered as an editable option", mb.action === null);
 // shape of the vendor's "map" capture).
 {
   const hex = (a, from, n) => [...a.slice(from, from + n)].map(b => b.toString(16).padStart(2, "0")).join(" ");
-  const img = applyEdits(Uint8Array.from(mem), { buttons: { 9: "k20" }, keyMode: "tap" });
+  // full image: applyEdits lifts the library out of 0x400 and leaves the arena
+  // clean, which is what the page hands to readConfig (a 0x500 image does not
+  // fit the library at 0x4C0 and keeps its flows right behind ours)
+  const fullImage = () => { const a = new Uint8Array(0x568); a.set(mem); return a; };
+  const img = applyEdits(fullImage(), { buttons: { 9: "k20" }, keyMode: "tap" });
   check("key: button marked as macro", img[0x0e] === 0x2d);
   check("key: tap record (type 0x02, length 0x0a)",
     hex(img, 0xdc, 10) === "01 02 ff 00 00 00 04 00 0a 00", hex(img, 0xdc, 10));
@@ -161,13 +165,13 @@ check("macro is not offered as an editable option", mb.action === null);
 
   // 8 B per key: twenty fit easily in the block's 192 B
   const keys = {}; for (let i = 0; i < 10; i++) keys[i] = "k" + (4 + i);
-  const ten = readConfig(applyEdits(Uint8Array.from(mem), { buttons: keys, keyMode: "tap" }));
+  const ten = readConfig(applyEdits(fullImage(), { buttons: keys, keyMode: "tap" }));
   check("ten keys fit and read back",
     ten.buttons.slice(0, 10).every((b, i) => b.action === "k" + (4 + i)),
     ten.buttons.slice(0, 10).map(b => b.action).join(","));
 
   // "taps while held" mode: 81/01 pairs and type 0x80 | 2*pairs
-  const rep = applyEdits(Uint8Array.from(mem), { buttons: { 9: "k20" }, keyMode: "repeat" });
+  const rep = applyEdits(fullImage(), { buttons: { 9: "k20" }, keyMode: "repeat" });
   check("taps: flow of down/up pairs", hex(rep, 0x400, 10) === "01 00 81 14 01 14 81 14 01 14",
     hex(rep, 0x400, 10));
   check("taps: type = 0x80 | 2·pairs (4 pairs → 0x88)",
@@ -357,37 +361,73 @@ check("macro is not offered as an editable option", mb.action === null);
 }
 
 // --- macros with buttons, movement, DPI and delay (captured with macro.dat) ---
+// The reference is the vendor's own Apply with the same macro (`macro.dat`,
+// capture `tools/probe/t_apply.log`), byte for byte:
+//   01 00 | 81 f1 | 81 f8 04 00 | 01 00 | 01 f6 00 00 f6 ff |
+//   01 f8 04 00 | 01 f9 20 04 | 81 f2 | 01 f3 | 81 f1
+// i.e. the delay is 2 B (`01 00` = 2 ms, no opcode in front) and the DPI step
+// is 4 B (16-bit value). `dly100` confirms the delay alone: `01 00 32 00`.
 {
   const hx = (a, from, n) => [...a.slice(from, from + n)].map(b => b.toString(16).padStart(2, "0")).join(" ");
-  const m = {
-    id: "m3", name: "actions", repeat: "on", count: 3,
-    steps: [
-      { kind: "mouse", button: "left", dir: "down" },
-      { kind: "dpi", dpi: 800, reset: false },
-      { kind: "delay", ms: 2 },
-      { kind: "move", x: 0, y: -10 },
-      { kind: "dpi", dpi: 800, reset: true },
-      { kind: "mouse", button: "middle", dir: "down" },
-      { kind: "mouse", button: "right", dir: "up" },
-    ],
-  };
+  const steps = [
+    { kind: "mouse", button: "left", dir: "down" },
+    { kind: "dpi", dpi: 800, reset: false },
+    { kind: "delay", ms: 2 },
+    { kind: "move", x: 0, y: -10 },
+    { kind: "dpi", dpi: 800, reset: true },
+    { kind: "mouse", button: "middle", dir: "down" },
+    { kind: "mouse", button: "right", dir: "up" },
+  ];
+  const m = { id: "m3", name: "actions", repeat: "on", count: 3, steps };
   const img = applyEdits(Uint8Array.from(mem), { buttons: { 9: "xm3" } }, [m]);
-  check("actions: counter in the first two bytes", hx(img, 0x400, 2) === "03 00", hx(img, 0x400, 2));
-  check("actions: left click down", hx(img, 0x402, 2) === "81 f1", hx(img, 0x402, 2));
-  check("actions: dpi 800", hx(img, 0x404, 3) === "81 f8 04", hx(img, 0x404, 3));
-  check("actions: 2 ms delay", hx(img, 0x407, 3) === "00 01 00", hx(img, 0x407, 3));
+  // the vendor's flow with its LED step (0x414-0x417) and last step taken out:
+  // the remaining 22 bytes have to match ours one by one
+  const vendor = "81 f1 81 f8 04 00 01 00 01 f6 00 00 f6 ff 01 f8 04 00 81 f2 01 f3";
+  check("actions: the flow is the vendor's, byte for byte",
+    hx(img, 0x400, 2) === "03 00" && hx(img, 0x402, 22) === vendor, hx(img, 0x402, 22));
+  check("actions: dpi 800 is four bytes", hx(img, 0x404, 4) === "81 f8 04 00", hx(img, 0x404, 4));
+  check("actions: 2 ms delay is two bytes", hx(img, 0x408, 2) === "01 00", hx(img, 0x408, 2));
   check("actions: move X=0, Y=-10", hx(img, 0x40a, 6) === "01 f6 00 00 f6 ff", hx(img, 0x40a, 6));
-  check("actions: restore dpi", hx(img, 0x410, 3) === "01 f8 04", hx(img, 0x410, 3));
-  check("actions: middle down and right up", hx(img, 0x413, 4) === "81 f2 01 f3", hx(img, 0x413, 4));
-  check("actions: reads back", (() => {
+  check("actions: restore dpi", hx(img, 0x410, 4) === "01 f8 04 00", hx(img, 0x410, 4));
+  check("actions: middle down and right up", hx(img, 0x414, 4) === "81 f2 01 f3", hx(img, 0x414, 4));
+  check("actions: reads back with every step", (() => {
     const b = readConfig(img, [m]).buttons[9];
-    return b.action === "xm3" && b.actionName === "Macro: actions";
+    const flow = parseMacroFlow(img, MEDIA_SLOT[9]);
+    return b.action === "xm3" && b.actionName === "Macro: actions" &&
+      flow.steps.length === steps.length &&
+      flow.steps.map(st => st.kind).join(",") === "mouse,dpi,delay,move,dpi,mouse,mouse";
   })());
   check("actions: repeat-on mode and counter 3 are rebuilt", (() => {
     const f = g6.macroFlow(m);
     return f[0] === 3 && f[1] === 0;
   })());
 }
+
+// --- the delay step alone: what the vendor writes for a pause ---------------
+{
+  const hx = (a, from, n) => [...a.slice(from, from + n)].map(b => b.toString(16).padStart(2, "0")).join(" ");
+  const fullImage = () => { const a = new Uint8Array(0x568); a.set(mem); return a; };
+  const mk = ms => ({ id: "md", name: "wait", repeat: "on", count: 1, steps: [{ kind: "delay", ms }] });
+  const img = ms => applyEdits(fullImage(), { buttons: { 9: "xmd" } }, [mk(ms)]);
+  // captures `dly100`/`dly200`: counter then the bare 2 B value, nothing else
+  check("delay: 100 ms is `32 00` like the vendor (dly100)",
+    hx(img(100), 0x400, 4) === "01 00 32 00", hx(img(100), 0x400, 4));
+  check("delay: 200 ms is `64 00` (dly200)", hx(img(200), 0x400, 4) === "01 00 64 00", hx(img(200), 0x400, 4));
+  check("delay: one step in the record", hx(img(100), 0xdc, 2) === "01 01", hx(img(100), 0xdc, 2));
+  // the user's shape: tap, 300 ms, tap, 300 ms — the whole point of the fix
+  const mixed = { id: "mm", name: "tap wait", repeat: "on", count: 1, steps: [
+    { kind: "key", usage: 0x14, delay: 10 }, { kind: "delay", ms: 300 },
+    { kind: "key", usage: 0x14, delay: 10 }, { kind: "delay", ms: 300 },
+  ] };
+  const mi = applyEdits(fullImage(), { buttons: { 9: "xmm" } }, [mixed]);
+  check("delay: 300 ms between two taps (150 units each)",
+    hx(mi, 0x400, 18) === "01 00 83 14 0a 14 00 00 96 00 83 14 0a 14 00 00 96 00", hx(mi, 0x400, 18));
+  check("delay: both waits read back as 300 ms", (() => {
+    const flow = parseMacroFlow(mi, MEDIA_SLOT[9]);
+    return flow && flow.steps.filter(st => st.kind === "delay").map(st => st.ms).join(",") === "300,300";
+  })());
+}
+
 
 // --- repeat modes: the record carries the mode --------------------------------
 {

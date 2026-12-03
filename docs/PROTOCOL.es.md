@@ -388,9 +388,9 @@ modos escriben `1`) y sigue con elementos de longitud variable:
 | `83 <usage>` / `82 <usage>` | tecla abajo / tecla arriba, 2 B cada uno |
 | `81 <code>` / `01 <code>` | botón del ratón abajo / arriba, `f1`/`f2`/`f3` = izquierdo/central/derecho |
 | `01 f6 <x16> <y16>` | mover, int16 con signo |
-| `81 f8 <dpi/200>` / `01 f8 <dpi/200>` | fijar / restaurar DPI |
+| `81 f8 <v16>` / `01 f8 <v16>` | fijar / restaurar DPI, 4 B: `v` = dpi/200 en el mismo campo de 16 bits que el `.dat` guarda en sus bytes 2–3 (`81 f8 04 00` = 800) |
 | `01 f9 <…>` | paso LED (carga útil sin descifrar, de solo lectura en el configurador) |
-| `00 <ms/2> 00` | retardo en unidades de 2 ms (`00 01 00` = 2 ms) |
+| `<ms/2 u16>` | retardo, **2 B y sin opcode delante**, uint16 LE en unidades de 2 ms: `32 00` = 100 ms, `96 00` = 300 ms. Medido con macros de solo retardo (`dly100` → `01 00 32 00` detrás del contador, `dly200` → `01 00 64 00`, `dly2_left` → `01 00 01 00 81 f1`). El `00 <ms/2> 00` de las primeras notas era un byte de más: era el `00` que cierra el paso de DPI de 4 B leído como opcode del retardo |
 
 Las teclas son **usages HID** (`0x04` A, `0x14` Q, `0x1A` W, `0xE1` LShift). El `.dat` del
 fabricante guarda códigos de tecla virtuales de Windows y los convierte al subir el flujo
@@ -445,6 +445,13 @@ byte del desplazamiento, es lo que mantenía vivo el «todos los botones ejecuta
 configurador escribe toques de tecla, botones del ratón, movimiento XY, DPI fijar/restaurar y
 retardos, hasta 21 pasos (`MAX_STEPS`), y deja el paso LED de solo lectura porque su carga útil no
 está descifrada.
+
+El ancho de cada paso depende del tipo, así que se lee por tipo y nunca con un paso fijo:
+`81 <code>`/`01 <code>` 2 B, `83 <usage> <delay> <usage> 00 00` 6 B, `01 f6 <x16> <y16>` 6 B,
+`81|01 f8 <v16>` 4 B, `01 f9 <…>` 4 B y el retardo 2 B. Todo elemento ocupa un número par de bytes,
+así que el cuerpo de un flujo siempre es par y el recuento de palabras del tipo es exacto. Con el
+retardo viejo de 3 bytes (impar) una macro de «Run until release» declaraba `ceil(len/2)` palabras,
+una de más.
 
 ## 5-quater. LED: los catorce efectos, medidos uno a uno
 

@@ -873,6 +873,12 @@ function renderMacroList() {
     box.appendChild(row);
   }
   // the limit is not the steps: it is the 192 B arena, shared with the keys
+  paintMacroSpace(cfg);
+}
+
+// The arena readout, on its own so a number field can refresh it without
+// rebuilding the rows (rebuilding them would drop the focus mid-edit).
+function paintMacroSpace(cfg = cfgNow()) {
   const used = state.macros.reduce((n, m) => n + (macroUsers(cfg, m.id).length ? m.steps.length : 0), 0);
   const arena = arenaUsage(state.mem, state.edits, state.macros);
   const over = arena.wanted > arena.size;
@@ -947,7 +953,14 @@ function renderMacroForm() {
       inp.type = "number";
       inp.min = String(min); inp.max = String(max); inp.step = String(step);
       inp.value = String(value); inp.title = title;
-      inp.oninput = () => oninput(Number(inp.value));
+      inp.oninput = () => {
+        oninput(Number(inp.value));
+        // the byte preview and the arena readout follow the model, but the rows
+        // are not rebuilt: that would drop the focus mid-edit
+        const mm = macroById(macroSel);
+        if (mm) paintMacroBytes(mm);
+        paintMacroSpace();
+      };
       return inp;
     };
 
@@ -1348,6 +1361,7 @@ $("macroCount").oninput = () => {
   const v = Math.max(1, Math.min(999, Math.round(Number($("macroCount").value) || 1)));
   editMacro(m.id, mm => { mm.count = v; });
   paintMacroBytes(m);
+  paintMacroSpace();
 };
 $("btnKeyCancel").onclick = () => { closeKeyModal(); render(); };
 $("btnKeyUse").onclick = useCapturedKey;

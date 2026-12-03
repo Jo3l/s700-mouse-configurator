@@ -386,9 +386,9 @@ followed by variable-length elements:
 | `83 <usage>` / `82 <usage>` | key down / key up, 2 B each |
 | `81 <code>` / `01 <code>` | mouse button down / up, `f1`/`f2`/`f3` = left/middle/right |
 | `01 f6 <x16> <y16>` | move, signed int16 |
-| `81 f8 <dpi/200>` / `01 f8 <dpi/200>` | DPI set / restore |
+| `81 f8 <v16>` / `01 f8 <v16>` | DPI set / restore, 4 B: `v` = dpi/200 in the same 16-bit field the `.dat` keeps in its bytes 2–3 (`81 f8 04 00` = 800) |
 | `01 f9 <…>` | LED step (payload not decoded, read-only in the configurator) |
-| `00 <ms/2> 00` | delay in 2 ms units (`00 01 00` = 2 ms) |
+| `<ms/2 u16>` | delay, **2 B with no opcode in front**, uint16 LE in 2 ms units: `32 00` = 100 ms, `96 00` = 300 ms. Measured with delay-only macros (`dly100` → `01 00 32 00` after the counter, `dly200` → `01 00 64 00`, `dly2_left` → `01 00 01 00 81 f1`). The `00 <ms/2> 00` of the first notes was one byte too wide: it was the `00` that closes the 4-byte DPI step read as the delay's opcode |
 
 Keys are **HID usages** (`0x04` A, `0x14` Q, `0x1A` W, `0xE1` LShift). The vendor's `.dat` stores
 Windows virtual-key codes and converts them when it uploads the flow (§5-quinquies).
@@ -441,6 +441,12 @@ offset resolves to the wrong record (that, together with the offset byte, is wha
 button plays the first flow" alive). The configurator writes key taps, mouse buttons, XY movement,
 DPI set/restore and delays, up to 21 steps (`MAX_STEPS`), and leaves the LED step read-only because
 its payload is not decoded.
+
+Step widths are type-dependent, so parse by type, never by a fixed stride: `81 <code>`/`01 <code>`
+2 B, `83 <usage> <delay> <usage> 00 00` 6 B, `01 f6 <x16> <y16>` 6 B, `81|01 f8 <v16>` 4 B,
+`01 f9 <…>` 4 B and the delay 2 B. Every element is an even number of bytes, so a flow body is
+always even and the word count of the type is exact. With the old, odd 3-byte delay a
+run-until-release macro declared `ceil(len/2)` words — one more than it had.
 
 ## 5-quater. LED: the fourteen effects, measured one by one
 

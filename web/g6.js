@@ -495,9 +495,9 @@ export function repeatMacroRecord(offset, pairs = REPEAT_PAIRS, modeByte = 0x04)
 //   83 <usage> <delay> <usage> 00 00     tap key
 //   81/01 f1|f2|f3                       left/middle/right button down/up
 //   01 f6 <x16> <y16>                    move (signed int16)
-//   81/01 f8 <dpi/200>                   set / restore DPI
+//   81/01 f8 <v16>                       set / restore DPI (v = dpi/200)
 //   01 f9 <...>                          LED (pending)
-//   00 <ms/2> 00                         delay
+//   <ms/2 u16>                           delay, 2 B, no opcode (see wireStep)
 // The counter is only used with «Repeat On»; the other modes write 1.
 export const MACRO_KINDS = ["key", "mouse", "move", "dpi", "delay"];
 export const MOUSE_CODE = { left: 0xf1, middle: 0xf2, right: 0xf3 };
@@ -528,9 +528,20 @@ export function wireStep(st) {
   }
   if (kind === "dpi") {
     const v = clamp((Number(st.dpi) || 800) / 200, 1, 255);
-    return [st.reset ? 0x01 : 0x81, 0xf8, v];
+    // 4 B: `f8` carries the same 16-bit field the .dat keeps in its bytes 2-3
+    // (vendor capture: `81 f8 04 00` = 800).
+    return [st.reset ? 0x01 : 0x81, 0xf8, v & 0xff, (v >> 8) & 0xff];
   }
-  if (kind === "delay") return [0x00, clamp((Number(st.ms) || 0) / 2, 0, 255), 0x00];
+  // Delay: two bytes, uint16 LE in units of 2 ms, with NO opcode in front.
+  // Measured, not guessed: `dly100` (a macro whose only step is a 100 ms
+  // delay) leaves `01 00 32 00` in the arena — counter then `32 00`, 50 × 2 ms;
+  // `dly2_left` gives `01 00 01 00 81 f1`, and `dly200` `01 00 64 00`. The old
+  // `00 <ms/2> 00` was one byte too wide, which pushed every step after the
+  // first pause out of alignment (the mouse ran the taps and skipped the waits).
+  if (kind === "delay") {
+    const v = clamp((Number(st.ms) || 0) / 2, 0, 0xff);
+    return [v & 0xff, (v >> 8) & 0xff];
+  }
   return [];
 }
 
