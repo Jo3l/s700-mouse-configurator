@@ -8,7 +8,7 @@ import {
   KEY_MACRO_LEN, STEP_LEN, STREAM_BASE, STREAM_SIZE, stepStream, keyMacroRecord, macroOffset, keyName,
   holdStream, holdMacroRecord, tapStream, repeatStream, REPEAT_PAIRS,
   LIB_BASE, LIB_SIZE, LIB_SHIFT, LIB_RECORDS, LIB_FREE,
-  macroFlow, macroRecord, repeatMacroRecord, MOUSE_CODE, MOUSE_NAME,
+  macroFlow, macroRecord, macroOrders, repeatMacroRecord, MOUSE_CODE, MOUSE_NAME,
   LED, LED_DPI_COUNT, LED_MAX, LED_EFFECTS, LED_REACT_SHIFT, LED_REACT_ON, LED_REACT_MASK,
 } from "./g6.js";
 
@@ -79,7 +79,9 @@ export const stepKind = st => (st && st.kind) || "key";
 const normStep = st => {
   const kind = stepKind(st);
   if (kind === "key") return { kind, usage: Number(st.usage) || 0, delay: Number(st.delay ?? 10) || 0 };
-  if (kind === "mouse") return { kind, button: st.button || "left", dir: st.dir === "up" ? "up" : "down" };
+  // a mouse step without `dir` is a click (the vendor's press+release pair)
+  if (kind === "mouse") return { kind, button: st.button || "left",
+    dir: st.dir === "up" ? "up" : st.dir === "down" ? "down" : "click" };
   if (kind === "move") return { kind, x: Number(st.x) || 0, y: Number(st.y) || 0 };
   if (kind === "dpi") return { kind, dpi: Number(st.dpi) || 800, reset: !!st.reset };
   if (kind === "delay") return { kind, ms: Number(st.ms) || 0 };
@@ -100,15 +102,20 @@ const sameSteps = (a, b) => {
   return x.every((s, i) => JSON.stringify(s) === JSON.stringify(y[i]));
 };
 
-// Flow in the image: counter + steps. Also accepts the old format, which
-// repeated `01 00` before every `83` step.
-export function parseMacroFlow(mem, slot) {
-  if (mem[slot] !== 0x01 || mem[slot + 2] !== 0xff) return null;
-  const offset = macroOffset(mem, slot);
-  const base = STREAM_BASE + offset;
-  const count = mem[base] | (mem[base + 1] << 8);
-  let p = base + 2;
-  const end = Math.min(base + 0x80, STREAM_BASE + STREAM_SIZE);
+// Does a step start here? Only used to tell the `00 00` that an old build left
+// behind a tap from the zero padding that closes a flow.
+const stepLooks = (mem, p) =>
+  [0x81, 0x82, 0x83, 0x85].includes(mem[p]) ||
+  (mem[p] === 0x01 && mem[p + 1] !== 0x00 && mem[p + 1] < 0xfe) ||
+  (mem[p] !== 0x00 && mem[p + 1] === 0x00);
+
+// Reads the variable-length steps of a flow between `start` and `end`. Shared
+// by the image reader (parseMacroFlow) and the text importer
+// (parseMacroStream) so a pasted stream is read with the same rules as the
+// bytes on the mouse. Returns { steps, end } — `end` is where it stopped, so
+// the caller can tell padding from a stream it did not understand.
+export function readSteps(mem, start, end) {
+  let p = start;
   const steps = [];
   while (p + 1 < end) {
     const t = mem[p], u = mem[p + 1];
@@ -124,27 +131,39 @@ export function parseMacroFlow(mem, slot) {
       if (steps.length) break;
       p += 2; continue;
     }
-    if (t === 0x83 || t === 0x85) {
-      // `83 u d u` is a tap (the fourth byte repeats the key); a bare `83 u`
-      // is only the key down, the shape that leaves the key held
-      if (mem[p + 3] !== mem[p + 1]) {
-        steps.push({ kind: "key", usage: mem[p + 1], dir: "down" });
-        p += 2;
-      } else {
+    if (t === 0x83 || t === 0x85 || t === 0x82) {
+      // `8x u d u` is a tap: press, hold `d` ms, release (4 B, the vendor writes
+      // it as `83 1a 62 1a` and also as `82 1a 0a 1a` inside the same flow). A
+      // bare `8x u` is only the press, the shape that leaves the key down.
+      if (mem[p + 3] === mem[p + 1] && mem[p + 1] < 0xf0) {
         steps.push({ kind: "key", usage: mem[p + 1], delay: mem[p + 2] });
-        p += 6;
+        p += 4;
+        // builds before the tap was 4 B wrote a `00 00` tail: skip it only when
+        // a real step comes after, so padding still ends the flow
+        if (mem[p] === 0x00 && mem[p + 1] === 0x00 && stepLooks(mem, p + 2)) p += 2;
+      } else {
+        // legacy: our old builds used `83 u`/`82 u` for press/release
+        steps.push({ kind: "key", usage: mem[p + 1], dir: t === 0x82 ? "up" : "down" });
+        p += 2;
       }
       continue;
     }
-    if (t === 0x82) {
-      steps.push({ kind: "key", usage: mem[p + 1], dir: "up" });
+    if (t === 0x01 && u !== 0x00 && u < 0xf0) {
+      // release of a key (`01 14` = Q up, the `tap_q` pair the vendor writes)
+      steps.push({ kind: "key", usage: u, dir: "up" });
       p += 2;
       continue;
     }
-    if ((t === 0x81 || t === 0x01) && (u === 0xf1 || u === 0xf2 || u === 0xf3)) {
+    if ((t === 0x81 || t === 0x82 || t === 0x01) && (u === 0xf1 || u === 0xf2 || u === 0xf3)) {
       const button = u === 0xf1 ? "left" : u === 0xf2 ? "middle" : "right";
-      steps.push({ kind: "mouse", button, dir: t === 0x81 ? "down" : "up" });
-      p += 2;
+      if (t !== 0x01 && mem[p + 2] === 0x01 && mem[p + 3] === u) {
+        // press and release back to back: one click, the pair the vendor writes
+        steps.push({ kind: "mouse", button, dir: "click" });
+        p += 4;
+      } else {
+        steps.push({ kind: "mouse", button, dir: t === 0x01 ? "up" : "down" });
+        p += 2;
+      }
     } else if ((t === 0x81 || t === 0x01) && u === 0xf8) {
       // `81 f8 <v16>`: 4 B, the value is the same 16-bit field of the .dat
       const v = mem[p + 2] | (mem[p + 3] << 8);
@@ -167,8 +186,49 @@ export function parseMacroFlow(mem, slot) {
       p += 2;
     } else break;
   }
+  return { steps, end: Math.min(p, end) };
+}
+
+// Flow in the image: counter + steps. Also accepts the old format, which
+// repeated `01 00` before every `83` step.
+export function parseMacroFlow(mem, slot) {
+  if (mem[slot] !== 0x01 || mem[slot + 2] !== 0xff) return null;
+  const offset = macroOffset(mem, slot);
+  const base = STREAM_BASE + offset;
+  const count = mem[base] | (mem[base + 1] << 8);
+  const end = Math.min(base + 0x80, STREAM_BASE + STREAM_SIZE);
+  const read = readSteps(mem, base + 2, end);
   const mode = (mem[slot + 6] & 0x80) ? "click" : ((mem[slot + 1] & 0x80) ? "release" : "on");
-  return { count, steps, mode, offset, bytes: mem.slice(base, p) };
+  return { count, steps: read.steps, mode, offset, bytes: mem.slice(base, read.end) };
+}
+
+// A macro in text, the same string the editor previews: the flow bytes in hex.
+// Accepts `01 00 83 1a ...`, `010083`+..., commas, newlines and `0x` prefixes.
+// Returns { count, steps } or { error } — the count is the flow's repeat
+// counter (only Repeat On uses it); the repeat mode lives in the record, not in
+// the stream, so it is the macro's own that survives.
+export function parseMacroStream(text) {
+  const clean = String(text || "").replace(/0x/gi, "").replace(/[^0-9a-fA-F]/g, "");
+  if (!String(text || "").trim()) return { error: "empty" };
+  if (!clean) return { error: "no hex digits" };
+  // a stray letter would silently shift everything: count what was removed
+  const junk = String(text).replace(/0x/gi, "").replace(/[0-9a-fA-F\s,:;\-]/g, "");
+  if (junk) return { error: "not hex: " + junk.trim() };
+  if (clean.length % 2) return { error: "odd number of hex digits" };
+  const bytes = Uint8Array.from(clean.match(/../g).map(h => parseInt(h, 16)));
+  if (bytes.length < 4) return { error: "too short for a macro" };
+  const count = bytes[0] | (bytes[1] << 8);
+  const read = readSteps(bytes, 2, bytes.length);
+  if (!read.steps.length) return { error: "no steps in the stream" };
+  if (read.end < bytes.length) {
+    // a flow copied out of the arena may carry its zero padding behind it
+    const rest = [...bytes.slice(read.end)];
+    if (!rest.every(b => b === 0x00)) {
+      const at = rest.slice(0, 4).map(b => b.toString(16).padStart(2, "0")).join(" ");
+      return { error: `unread byte ${read.end + 1} of ${bytes.length}: ${at}` };
+    }
+  }
+  return { count, steps: read.steps };
 }
 
 // Record 01 <type> ff … + flow, exactly as the vendor writes it.
@@ -559,7 +619,9 @@ export function applyEdits(mem, edits, macros = []) {
   //   hold   → `81 <usage>` ×20 (42 B, type `0x94`) with action `0x2e`: the
   //            shape of the `kd_shift`/`kd_q` captures, confirmed on hardware —
   //            holding the button holds the key and releasing it releases it.
-  //   tap    → `83 <usage> <delay> <usage> 00 00` (8 B): one tap on press.
+  //   tap    → `83 <usage> <delay> <usage>` (6 B): one tap on press, press +
+  //            release inside (the `00 00` of the vendor's single-key record is
+  //            padding, not part of the step).
   //   repeat → pairs `81 <usage> 01 <usage>` (2 B per pair): taps while held,
   //            each pair releases before the next.
   const keyMode = edits.keyMode === "tap" ? "tap" : edits.keyMode === "repeat" ? "repeat" : "hold";
@@ -620,7 +682,7 @@ export function applyEdits(mem, edits, macros = []) {
       img.set(hold === "hold" ? holdMacroRecord(off, HOLD_COPIES, modeByte)
         : hold === "tap" ? keyMacroRecord(off, 0x0a, modeByte)
         : hold === "repeat" ? repeatMacroRecord(off, pairs, modeByte)
-        : macroRecord(off, m.repeat || "on", (m.steps || []).length, bytes.length - 2), MEDIA_SLOT[k]);
+        : macroRecord(off, m.repeat || "on", macroOrders(m.steps), bytes.length - 2), MEDIA_SLOT[k]);
       img.set(bytes, STREAM_BASE + off);
     }
   }

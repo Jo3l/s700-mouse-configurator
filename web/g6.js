@@ -315,16 +315,18 @@ export function toHex(bytes) {
 //
 //   tap key («map» macro, Q, button 10):
 //     record 01 02 ff 00 00 <off> 04 00 0a 00
-//     stream 01 00 83 <usage> 0a <usage> 00 00  → 8 bytes
+//     stream 01 00 83 <usage> 0a <usage>  → 6 bytes
 //
 // `81` = key down, `01` = key up in the variable stream. The record's type byte
-// carries the mode in bit 7 and, in the seven low bits, **the number of 2-byte
-// words in the stream**: 20 presses → 0x94, 26 (13 down/up pairs) → 0x9a, the
-// 54 B of a nine-tap macro → 0x9b. Twelve captures with 20, 26, 30, 32, 35 and
-// 36 words confirm it. With that count wrong —0x94 declaring twenty words over
-// a one-word stream— the firmware never gets to release the key when the button
-// is lifted: it stays pressed until the next press. That is why the held key is
-// written with the vendor's twenty copies and not with one.
+// carries the mode in bit 7 and, in the seven low bits, **the number of orders**
+// the flow carries (two bytes each): a press is 1, a tap is 2 because it is a
+// press and its release. Twenty `81 <usage>` → 0x94, 13 down/up pairs → 0x9a,
+// one tap → 0x02 (the `map` macro), two taps + four delays → 0x88 (`hold1step`).
+// With that count short —0x94 declaring twenty orders over a one-order stream—
+// the firmware never gets to release the key when the button is lifted: it stays
+// pressed until the next press, and in a long macro it cuts the flow where the
+// count runs out. That is why the held key is written with the vendor's twenty
+// copies and not with one.
 //
 // The held key does not carry the "release" inside: the firmware emits it when
 // the button is released because the macro is in «Run until release».
@@ -358,8 +360,14 @@ export const LIB_FREE = [0x006e, 0x0070, 0x0072, 0x0074, 0x0079, 0x007b, 0x0203,
 export const HOLD_COPIES = 20;            // the vendor's: 42 B, three keys
 export const HOLD_STREAM_LEN = 2 + HOLD_COPIES * 2;
 
+// Key tap: `01 00` + `83 <usage> <delay> <usage>`, **4 B of step, no `00 00`**.
+// Measured in the vendor's own multi-step flows: `hold1step` has two taps in one
+// flow — `83 1a 62 1a` straight into `7f 00 … 82 1a 0a 1a`, no trailing pair.
+// The `00 00` that the single-key captures (`map`, `q_macro`) show after the tap
+// is the zero padding of its 8 B arena record, not part of the step; writing it
+// inside a long flow adds an element the firmware has to skip.
 export function stepStream(usage, delay = 0x0a) {
-  return Uint8Array.from([0x01, 0x00, 0x83, usage & 0xff, delay & 0xff, usage & 0xff, 0x00, 0x00]);
+  return Uint8Array.from([0x01, 0x00, 0x83, usage & 0xff, delay & 0xff, usage & 0xff]);
 }
 
 export function keyMacroStream(usage) { return stepStream(usage); }
@@ -391,9 +399,9 @@ export function holdStream(usage, copies = HOLD_COPIES) {
   return out;
 }
 
-// Tap key: the step `83 <usage> <delay> <usage> 00 00` carries the release
-// INSIDE, so the key cannot get stuck. It is the shape the vendor writes for a
-// one-key macro («map» capture).
+// Tap key: the step `83 <usage> <delay> <usage>` carries the release INSIDE (it
+// is that first press and its release, 2 orders), so the key cannot get stuck.
+// It is the shape the vendor writes for a one-key macro («map» capture).
 export function tapStream(usage, delay = 0x0a) { return stepStream(usage, delay); }
 
 // Repeated tap while the button is held: the vendor stream for a tap in
@@ -492,8 +500,8 @@ export function repeatMacroRecord(offset, pairs = REPEAT_PAIRS, modeByte = 0x04)
 // --------------------------------------------------------------- macros
 // Variable stream the vendor writes (captured with macro.dat):
 //   2 counter bytes (uint16 LE) + steps
-//   83 <usage> <delay> <usage> 00 00     tap key
-//   81/01 f1|f2|f3                       left/middle/right button down/up
+//   83 <usage> <delay> <usage>           tap key (press + release, 4 B)
+//   81/01 f1|f2|f3                       button down/up (`81 f3 01 f3` = click)
 //   01 f6 <x16> <y16>                    move (signed int16)
 //   81/01 f8 <v16>                       set / restore DPI (v = dpi/200)
 //   01 f9 <...>                          LED (pending)
@@ -509,17 +517,21 @@ export function wireStep(st) {
   const kind = st.kind || "key";
   if (kind === "key") {
     const u = clamp(st.usage, 0, 255);
-    // the vendor writes 2 bytes per step: `83 <usage>` key down and
-    // `82 <usage>` key up (measured in a «Run Until release» macro:
-    // stream `01 00`, type = number of steps, 0x83/0x82 alternating). Without
-    // `dir` it keeps the usual 6-byte tap.
-    if (st.dir === "down") return [0x83, u];
-    if (st.dir === "up") return [0x82, u];
+    // Press and release are the vendor's `81 <usage>` / `01 <usage>` (2 B each;
+    // `kd_*` and `tap_q` captures), not 0x83/0x82: the 8x pair is the *tap*, with
+    // press, hold and release in its four bytes.
+    if (st.dir === "down") return [0x81, u];
+    if (st.dir === "up") return [0x01, u];
     const d = clamp(st.delay ?? 10, 0, 255);
-    return [0x83, u, d, u, 0x00, 0x00];
+    // `83 <usage> <hold> <usage>`: press, wait, release. 4 B, no `00 00` tail —
+    // that pair in the single-key captures is the record's zero padding.
+    return [0x83, u, d, u];
   }
   if (kind === "mouse") {
     const code = MOUSE_CODE[st.button] ?? MOUSE_CODE.left;
+    // a plain click is press+release in one step (the way the vendor's editor
+    // writes a click: `81 f3` then `01 f3`), so it cannot leave the button down
+    if (st.dir !== "down" && st.dir !== "up") return [0x81, code, 0x01, code];
     return [st.dir === "up" ? 0x01 : 0x81, code];
   }
   if (kind === "move") {
@@ -552,13 +564,26 @@ export function macroFlow(m) {
   return Uint8Array.from([count & 0xff, (count >> 8) & 0xff, ...steps]);
 }
 
+// The record's type counts the vendor editor's ACTIONS, not our steps: a tap or
+// a click is a press and its release, so it counts 2. Measured, not guessed —
+// the `map` macro is one tap and its type is `0x02`; `hold1step` is two taps and
+// four delays and its type is `0x88`. Declaring our step count instead (1 per
+// tap) promises fewer orders than the flow carries and the firmware stops in
+// the middle of it: that is what cut the user's W / F5 / right / F6 macro after
+// F6 (15 declared, 20 real orders → it stopped 10 bytes early).
+export const macroOrders = steps => (steps || []).reduce((n, st) => {
+  const kind = st.kind || "key";
+  const two = (kind === "key" && !st.dir) || (kind === "mouse" && st.dir !== "down" && st.dir !== "up");
+  return n + (two ? 2 : 1);
+}, 0);
+
 // Macro record: byte 6 bit 7 = «Run until Click»; in «Run until Release» the
-// type carries bit 7 and, in the seven low bits, the number of 2-byte words in
-// the stream (measured: 20 presses → 0x94, nine taps → 0x9b). For the other
-// modes the type is the number of steps, like the vendor.
-export function macroRecord(offset, mode, stepCount, bodyLen = 0) {
+// type carries bit 7 and, in the seven low bits, the flow body in 2-byte words
+// (a bound: measured 20 `81 <usage>` words → 0x94). For the other modes the type
+// is the number of orders, like the vendor.
+export function macroRecord(offset, mode, orders, bodyLen = 0) {
   const words = Math.ceil(bodyLen / 2);
-  const type = mode === "release" ? (0x80 | clamp(words, 1, 0x7f)) : clamp(stepCount, 1, 0x7f);
+  const type = mode === "release" ? (0x80 | clamp(words, 1, 0x7f)) : clamp(orders, 1, 0x7f);
   return Uint8Array.from([0x01, type, 0xff, 0x00, 0x00, offset & 0xff,
                           0x04 | (mode === "click" ? 0x80 : 0x00), 0x00, 0x0a, 0x00]);
 }

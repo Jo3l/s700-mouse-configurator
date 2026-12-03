@@ -218,6 +218,17 @@
               <button id="btnMacroAddStep">Add step</button>
             </div>
             <pre class="mono" id="macroBytes"></pre>
+            <div class="row" style="margin-top:8px">
+              <label class="mono hint" for="macroStreamIn">Flow</label>
+              <input id="macroStreamIn" class="mono" type="text" spellcheck="false" autocomplete="off"
+                     style="flex:1 1 320px;min-width:0"
+                     placeholder="01 00 83 1a 0a 1a 00 00 96 00 … — a macro is this stream: Copy it, paste it, Use pasted">
+            </div>
+            <div class="row" style="margin-top:6px">
+              <button id="btnMacroCopy" title="Copy this macro's flow as hex">Copy</button>
+              <button id="btnMacroPaste" title="Replace the steps with the pasted flow">Use pasted</button>
+              <span class="hint mono" id="macroStreamMsg"></span>
+            </div>
           </div>
         </div>
       </div>

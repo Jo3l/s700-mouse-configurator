@@ -1,7 +1,7 @@
 // Decode the memory image the vendor tool wrote and check the config view.
 import { readFileSync } from "node:fs";
 import * as g6 from "../web/g6.js";
-import { readConfig, readLed, planWrites, applyEdits, applyLed, settingsForCode, DPI_CHOICES, MEDIA_CHOICES, arenaUsage, parseMacroFlow } from "../web/core.js";
+import { readConfig, readLed, planWrites, applyEdits, applyLed, settingsForCode, DPI_CHOICES, MEDIA_CHOICES, arenaUsage, parseMacroFlow, parseMacroStream } from "../web/core.js";
 import { LED_EFFECTS, LED_DIRECTIONS, LED_REACT_NAMES } from "../web/g6.js";
 import { MEDIA_SLOT, MEDIA } from "../web/g6.js";
 
@@ -18,6 +18,12 @@ for (const [k, r] of frames) {
   if (f.cmd === g6.CMD.WRITE) stage[f.index] = f.data;
   else if (f.cmd === g6.CMD.COMMIT) for (let n = 0; n < f.length; n++) mem[f.addr + n] = stage[n] ?? 0;
 }
+
+// full 0x568 image (applyEdits lifts the macro library out of 0x400 and leaves
+// the arena clean, which is what the page hands to readConfig); the 0x500
+// `mem` above cannot hold the library at 0x4C0, so its arena keeps the factory
+// flows right behind ours and reading a flow there runs into them
+const liftedImage = () => { const a = new Uint8Array(0x568); a.set(mem); return a; };
 
 let ok = 0, bad = 0;
 const check = (name, cond, extra = "") => {
@@ -141,11 +147,7 @@ check("macro is not offered as an editable option", mb.action === null);
 // shape of the vendor's "map" capture).
 {
   const hex = (a, from, n) => [...a.slice(from, from + n)].map(b => b.toString(16).padStart(2, "0")).join(" ");
-  // full image: applyEdits lifts the library out of 0x400 and leaves the arena
-  // clean, which is what the page hands to readConfig (a 0x500 image does not
-  // fit the library at 0x4C0 and keeps its flows right behind ours)
-  const fullImage = () => { const a = new Uint8Array(0x568); a.set(mem); return a; };
-  const img = applyEdits(fullImage(), { buttons: { 9: "k20" }, keyMode: "tap" });
+  const img = applyEdits(liftedImage(), { buttons: { 9: "k20" }, keyMode: "tap" });
   check("key: button marked as macro", img[0x0e] === 0x2d);
   check("key: tap record (type 0x02, length 0x0a)",
     hex(img, 0xdc, 10) === "01 02 ff 00 00 00 04 00 0a 00", hex(img, 0xdc, 10));
@@ -165,13 +167,13 @@ check("macro is not offered as an editable option", mb.action === null);
 
   // 8 B per key: twenty fit easily in the block's 192 B
   const keys = {}; for (let i = 0; i < 10; i++) keys[i] = "k" + (4 + i);
-  const ten = readConfig(applyEdits(fullImage(), { buttons: keys, keyMode: "tap" }));
+  const ten = readConfig(applyEdits(liftedImage(), { buttons: keys, keyMode: "tap" }));
   check("ten keys fit and read back",
     ten.buttons.slice(0, 10).every((b, i) => b.action === "k" + (4 + i)),
     ten.buttons.slice(0, 10).map(b => b.action).join(","));
 
   // "taps while held" mode: 81/01 pairs and type 0x80 | 2*pairs
-  const rep = applyEdits(fullImage(), { buttons: { 9: "k20" }, keyMode: "repeat" });
+  const rep = applyEdits(liftedImage(), { buttons: { 9: "k20" }, keyMode: "repeat" });
   check("taps: flow of down/up pairs", hex(rep, 0x400, 10) === "01 00 81 14 01 14 81 14 01 14",
     hex(rep, 0x400, 10));
   check("taps: type = 0x80 | 2·pairs (4 pairs → 0x88)",
@@ -286,21 +288,23 @@ check("macro is not offered as an editable option", mb.action === null);
 }
 
 // --- saved macros (several steps) ---------------------------------------------
-// New flow: counter (2 B) + variable steps. A single-tap key takes 6 B
-// (`83 usage delay usage 00 00`); the record carries the step count as its type.
+// New flow: counter (2 B) + variable steps. A single-tap key takes 4 B
+// (`83 usage delay usage`); the record's type is the number of ORDERS — a tap is
+// a press and its release, so it counts 2 (the vendor's `map`: one tap, type
+// 0x02; `hold1step`: two taps + four delays, type 0x88).
 {
   const hx = (a, from, n) => [...a.slice(from, from + n)].map(b => b.toString(16).padStart(2, "0")).join(" ");
   const macros = [
     { id: "m1", name: "copy", steps: [{ usage: 0x06, delay: 10 }, { usage: 0x07, delay: 20 }] },
     { id: "m2", name: "tab tab", steps: [{ usage: 0x2b, delay: 5 }] },
   ];
-  const img = applyEdits(Uint8Array.from(mem), { buttons: { 9: "xm1" } }, macros);
+  const img = applyEdits(liftedImage(), { buttons: { 9: "xm1" } }, macros);
   check("macro: button marked as macro", img[0x0e] === 0x2d);
-  check("macro: the record carries the type = number of steps",
-    hx(img, 0xdc, 10) === "01 02 ff 00 00 00 04 00 0a 00", hx(img, 0xdc, 10));
-  check("macro: first step at 0x400", hx(img, 0x400, 8) === "01 00 83 06 0a 06 00 00", hx(img, 0x400, 8));
-  check("macro: second step right behind it (6 B per step)",
-    hx(img, 0x408, 6) === "83 07 14 07 00 00", hx(img, 0x408, 6));
+  check("macro: the type is four orders (two taps)",
+    hx(img, 0xdc, 10) === "01 04 ff 00 00 00 04 00 0a 00", hx(img, 0xdc, 10));
+  check("macro: first step at 0x400", hx(img, 0x400, 6) === "01 00 83 06 0a 06", hx(img, 0x400, 6));
+  check("macro: second step right behind it (4 B per tap)",
+    hx(img, 0x406, 4) === "83 07 14 07", hx(img, 0x406, 4));
 
   const back = readConfig(img, macros).buttons[9];
   check("macro: reads back with the list", back.action === "xm1", String(back.action));
@@ -310,21 +314,21 @@ check("macro is not offered as an editable option", mb.action === null);
     const two = applyEdits(img, { buttons: { 3: "xm2" } }, macros);
     const c = readConfig(two, macros);
     return c.buttons[3].action === "xm2" && c.buttons[9].action === "xm1" &&
-      hx(two, 0x410, 8) === "01 00 83 2b 05 2b 00 00" &&
-      hx(two, 0xc8, 10) === "01 01 ff 00 00 10 04 00 0a 00";
+      hx(two, 0x410, 6) === "01 00 83 2b 05 2b" &&
+      hx(two, 0xc8, 10) === "01 02 ff 00 00 10 04 00 0a 00";
   })());
   check("macro: what does not fit in 0x400 is not written",
     applyEdits(Uint8Array.from(mem), { buttons: { 9: "xm1" } },
-      [{ id: "m1", name: "too long", steps: Array.from({ length: 40 }, () => ({ usage: 4, delay: 10 })) }])[0x0e] === mem[0x0e]);
+      [{ id: "m1", name: "too long", steps: Array.from({ length: 60 }, () => ({ usage: 4, delay: 10 })) }])[0x0e] === mem[0x0e]);
   check("macro: a macro that does not exist leaves the button alone",
     applyEdits(Uint8Array.from(mem), { buttons: { 9: "xmissing" } }, macros)[0x0e] === mem[0x0e]);
   check("macro: back to a clean function clears the record",
     applyEdits(img, { buttons: { 9: "12" } }, macros)[0xdc] === 0x00);
-  check("macro: the 21 steps that fit (6 B per step) are allowed in", (() => {
+  check("macro: the 21 steps that fit (4 B per tap) are allowed in", (() => {
     const full = Array.from({ length: 21 }, () => ({ usage: 4, delay: 10 }));
-    const out = applyEdits(Uint8Array.from(mem), { buttons: { 9: "xm1" } }, [{ id: "m1", name: "full", steps: full }]);
-    return out[0x0e] === 0x2d && out[0xdc + 1] === 21 &&
-      out[0x400 + 2 + 20 * 6] === 0x83;      // the last step is still inside the block
+    const out = applyEdits(liftedImage(), { buttons: { 9: "xm1" } }, [{ id: "m1", name: "full", steps: full }]);
+    return out[0x0e] === 0x2d && out[0xdc + 1] === 42 &&        // 21 taps = 42 orders
+      out[0x400 + 2 + 20 * 4] === 0x83;      // the last step is still inside the block
   })());
 }
 
@@ -349,13 +353,14 @@ check("macro is not offered as an editable option", mb.action === null);
   })());
 
   const u1 = arenaUsage(full, { buttons: { 9: "xm1" }, keyMode: "hold" }, [macros[0]]);
-  check("arena: a two-tap macro takes 2 + 2·6 = 14 B", u1.bytes === 14 && u1.size === 192, JSON.stringify(u1));
+  check("arena: a two-tap macro takes 2 + 2·4 = 10 B", u1.bytes === 10 && u1.size === 192, JSON.stringify(u1));
   const u2 = arenaUsage(full, { buttons: { 9: "k20", 3: "k225" }, keyMode: "hold" }, []);
   check("arena: two held keys are 84 B of 192", u2.bytes === 84, JSON.stringify(u2));
   const fourKeys = { 0: "k04", 1: "k05", 2: "k06", 3: "k07", 9: "xm2" };
   const u3 = arenaUsage(full, { buttons: fourKeys, keyMode: "hold" }, [macros[1]]);
-  check("arena: four keys (168 B) + a 21-step macro (128 B) do not fit",
-    u3.bytes === 168 && u3.wanted === 296 &&
+  // 21 taps = 86 B of flow, rounded to 88 for the block
+  check("arena: four keys (168 B) + a 21-tap macro (88 B) do not fit",
+    u3.bytes === 168 && u3.wanted === 256 &&
     readConfig(applyEdits(full, { buttons: fourKeys, keyMode: "hold" }, [macros[1]]), [macros[1]]).buttons[9].action !== "xm2",
     JSON.stringify(u3));
 }
@@ -406,9 +411,8 @@ check("macro is not offered as an editable option", mb.action === null);
 // --- the delay step alone: what the vendor writes for a pause ---------------
 {
   const hx = (a, from, n) => [...a.slice(from, from + n)].map(b => b.toString(16).padStart(2, "0")).join(" ");
-  const fullImage = () => { const a = new Uint8Array(0x568); a.set(mem); return a; };
   const mk = ms => ({ id: "md", name: "wait", repeat: "on", count: 1, steps: [{ kind: "delay", ms }] });
-  const img = ms => applyEdits(fullImage(), { buttons: { 9: "xmd" } }, [mk(ms)]);
+  const img = ms => applyEdits(liftedImage(), { buttons: { 9: "xmd" } }, [mk(ms)]);
   // captures `dly100`/`dly200`: counter then the bare 2 B value, nothing else
   check("delay: 100 ms is `32 00` like the vendor (dly100)",
     hx(img(100), 0x400, 4) === "01 00 32 00", hx(img(100), 0x400, 4));
@@ -419,15 +423,99 @@ check("macro is not offered as an editable option", mb.action === null);
     { kind: "key", usage: 0x14, delay: 10 }, { kind: "delay", ms: 300 },
     { kind: "key", usage: 0x14, delay: 10 }, { kind: "delay", ms: 300 },
   ] };
-  const mi = applyEdits(fullImage(), { buttons: { 9: "xmm" } }, [mixed]);
+  const mi = applyEdits(liftedImage(), { buttons: { 9: "xmm" } }, [mixed]);
   check("delay: 300 ms between two taps (150 units each)",
-    hx(mi, 0x400, 18) === "01 00 83 14 0a 14 00 00 96 00 83 14 0a 14 00 00 96 00", hx(mi, 0x400, 18));
+    hx(mi, 0x400, 14) === "01 00 83 14 0a 14 96 00 83 14 0a 14 96 00", hx(mi, 0x400, 14));
   check("delay: both waits read back as 300 ms", (() => {
     const flow = parseMacroFlow(mi, MEDIA_SLOT[9]);
     return flow && flow.steps.filter(st => st.kind === "delay").map(st => st.ms).join(",") === "300,300";
   })());
 }
 
+
+// --- the user's macro: W / F5 / right click / F6 / right / F7 / right / W ----
+// Rebuilt with the measured shapes: a tap is 4 B (`83 u d u`, no `00 00` tail),
+// a click is `81 f3 01 f3`, the pauses are bare 2 B delays, and the record's
+// type counts the orders (a tap or a click is press+release, so 2). Before this
+// the type said 15 (the step count) for 20 orders and the mouse stopped exactly
+// where the 15th order ended: right after F6.
+{
+  const hx = (a, from, n) => [...a.slice(from, from + n)].map(b => b.toString(16).padStart(2, "0")).join(" ");
+  const tap = (usage, delay) => ({ kind: "key", usage, delay });
+  const wait = ms => ({ kind: "delay", ms });
+  const click = () => ({ kind: "mouse", button: "right", dir: "click" });
+  const steps = [tap(0x1a, 100), wait(300), tap(0x3e, 100), wait(300), click(), wait(300),
+    tap(0x3f, 100), wait(300), click(), wait(300), tap(0x40, 100), wait(300), click(), wait(300),
+    tap(0x1a, 10)];
+  const m = { id: "mU", name: "cta", repeat: "on", count: 1, steps };
+  const img = applyEdits(liftedImage(), { buttons: { 9: "xmU" } }, [m]);
+  check("user macro: 48 B, the taps are 4 B with no 00 00 inside",
+    hx(img, 0x400, 48) ===
+      "01 00 83 1a 64 1a 96 00 83 3e 64 3e 96 00 81 f3 01 f3 96 00 83 3f 64 3f 96 00 " +
+      "81 f3 01 f3 96 00 83 40 64 40 96 00 81 f3 01 f3 96 00 83 1a 0a 1a",
+    hx(img, 0x400, 48));
+  check("user macro: the type counts 23 orders, not 14 steps",
+    hx(img, 0xdc, 10) === "01 17 ff 00 00 00 04 00 0a 00", hx(img, 0xdc, 10));
+  check("user macro: it reads back step for step", (() => {
+    const flow = parseMacroFlow(img, MEDIA_SLOT[9]);
+    return flow.steps.length === steps.length &&
+      JSON.stringify(flow.steps) === JSON.stringify(steps);
+  })(), JSON.stringify(parseMacroFlow(img, MEDIA_SLOT[9]).steps));
+}
+
+// --- the flow as text: copy a macro out, paste it back -----------------------
+// A macro IS its flow, so the hex the editor previews has to rebuild the same
+// steps. This is the exact stream the user copied out of the Macros tab.
+{
+  const hex = a => [...a].map(b => b.toString(16).padStart(2, "0")).join(" ");
+  const USER = "01 00 83 1a 64 1a 00 00 96 00 83 3e 64 3e 00 00 96 00 81 f3 96 00 " +
+               "83 3f 64 3f 00 00 96 00 81 f3 96 00 83 40 64 40 00 00 96 00 81 f3 96 00 " +
+               "83 1a 0a 1a 00 00";
+  const r = parseMacroStream(USER);
+  check("text: the pasted flow reads back", !r.error && r.steps.length === 15,
+    r.error || r.steps.length);
+  check("text: the counter comes from the first two bytes", r.count === 1, String(r.count));
+  check("text: taps, pauses and button steps in order", (() => {
+    const kinds = r.steps.map(st => st.kind === "key" ? "key" : st.kind === "delay" ? "delay" : "mouse");
+    return kinds.join(" ") ===
+      "key delay key delay mouse delay key delay mouse delay key delay mouse delay key";
+  })(), r.steps.map(st => st.kind).join(" "));
+  check("text: the 300 ms pauses are 300 ms", (() => {
+    const ms = r.steps.filter(st => st.kind === "delay").map(st => st.ms);
+    return ms.length === 7 && ms.every(v => v === 300);
+  })(), r.steps.filter(st => st.kind === "delay").map(st => st.ms).join(","));
+  // the stream that was pasted came from a build that wrote 6 B taps; the same
+  // steps now come out with 4 B taps and the type counts their orders
+  const NEW = "01 00 83 1a 64 1a 96 00 83 3e 64 3e 96 00 81 f3 96 00 83 3f 64 3f 96 00 " +
+              "81 f3 96 00 83 40 64 40 96 00 81 f3 96 00 83 1a 0a 1a";
+  check("text: it comes back in the measured shape (4 B taps)",
+    hex(g6.macroFlow({ repeat: "on", count: r.count, steps: r.steps })).replace(/ /g, "") ===
+      NEW.replace(/ /g, ""), hex(g6.macroFlow({ repeat: "on", count: r.count, steps: r.steps })));
+  // the same bytes without separators, with 0x prefixes or with commas
+  for (const [what, text] of [["no separators", USER.replace(/ /g, "")],
+    ["0x prefixes", USER.replace(/(..) /g, "0x$1 ")],
+    ["commas", USER.replace(/ /g, ",")]]) {
+    const v = parseMacroStream(text);
+    check("text: accepts " + what, !v.error && v.steps.length === 15, v.error || "");
+  }
+  check("text: a stray letter is an error, not a shifted parse",
+    /not hex/.test(parseMacroStream("01 00 83 1a zz").error || ""),
+    JSON.stringify(parseMacroStream("01 00 83 1a zz")));
+  check("text: half a byte is an error",
+    /odd number/.test(parseMacroStream("01 00 83 1").error || ""));
+  check("text: a stream with no steps is an error",
+    /no steps/.test(parseMacroStream("01 00 00 00").error || ""));
+  check("text: an unknown step is reported, not swallowed",
+    /unread byte/.test(parseMacroStream("01 00 83 04 0a 04 00 00 fe fe").error || ""),
+    JSON.stringify(parseMacroStream("01 00 83 04 0a 04 00 00 fe fe")));
+  // and the round trip through the image: the steps go in and come out the same
+  const img2 = applyEdits(liftedImage(), { buttons: { 9: "xmm" } },
+    [{ id: "mm", name: "pasted", repeat: "release", count: r.count, steps: r.steps }]);
+  const flow = parseMacroFlow(img2, MEDIA_SLOT[9]);
+  check("text: pasted steps survive the image round trip",
+    JSON.stringify(flow.steps) === JSON.stringify(r.steps),
+    String(flow.steps.length) + " vs " + r.steps.length);
+}
 
 // --- repeat modes: the record carries the mode --------------------------------
 {
@@ -443,14 +531,14 @@ check("macro is not offered as an editable option", mb.action === null);
   const rel = applyEdits(Uint8Array.from(mem), { buttons: { 9: "xmr" } }, [{ ...base, repeat: "release" }]);
   check("run until release: bit 7 + the flow's 2 B words (1 → 0x81)",
     hx(rel, 0xdc, 10) === "01 81 ff 00 00 00 04 00 0a 00", hx(rel, 0xdc, 10));
-  // the vendor's nine-tap macro: 9 * 6 B = 54 B = 27 words -> 0x9b
+  // nine taps: 9 * 4 B = 36 B of body = 18 words -> 0x92
   const nine = {
     id: "m9", name: "nine", repeat: "release",
     steps: Array.from({ length: 9 }, () => ({ kind: "key", usage: 0x04, delay: 10 })),
   };
   const rel9 = applyEdits(Uint8Array.from(mem), { buttons: { 9: "xm9" } }, [nine]);
-  check("run until release: nine taps → 0x9b, like the vendor",
-    hx(rel9, 0xdc, 10) === "01 9b ff 00 00 00 04 00 0a 00", hx(rel9, 0xdc, 10));
+  check("run until release: nine taps → 0x92 (18 words)",
+    hx(rel9, 0xdc, 10) === "01 92 ff 00 00 00 04 00 0a 00", hx(rel9, 0xdc, 10));
 }
 
 // --- LED: block 0x1C-0x3F checked against the vendor config.ini ---------------

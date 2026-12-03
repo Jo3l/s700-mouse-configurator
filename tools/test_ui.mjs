@@ -93,7 +93,12 @@ check("Apply sits after the colours, at the foot of Lighting",
   lightsPanel.indexOf('id="ledDpi"') < lightsPanel.indexOf('id="btnApplyLeds"') &&
   /whole configuration/.test(lightsPanel), "order in the Lighting panel");
 inPanel(macrosPanel, ["macroList", "btnMacroNew", "macroName", "macroSteps", "btnMacroAddStep",
-  "btnMacroDelete", "macroBytes", "btnApplyMacros", "macroApplyState"], "the macro editor sits in Macros");
+  "btnMacroDelete", "macroBytes", "macroStreamIn", "btnMacroCopy", "btnMacroPaste", "macroStreamMsg",
+  "btnApplyMacros", "macroApplyState"], "the macro editor sits in Macros");
+check("the flow box copies out and pastes in",
+  /function copyMacroStream\(/.test(app) && /function usePastedStream\(/.test(app) &&
+  /parseMacroStream\(/.test(app) && /btnMacroCopy"\)\.onclick/.test(app) &&
+  /btnMacroPaste"\)\.onclick/.test(app));
 inPanel(backupPanel, ["btnBackup", "btnRestore", "fileRestore", "btnLoadSaved", "btnForget", "storageState"], "export/import + browser storage sit in Backup");
 inPanel(debugPanel, ["log", "hex", "device", "pauseMs", "btnConnectAll", "btnCopy"], "debug material sits in the Debug tab");
 check("order: configuration, then profiles, then DPI",

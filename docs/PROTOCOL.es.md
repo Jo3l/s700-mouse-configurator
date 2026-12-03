@@ -384,9 +384,9 @@ modos escriben `1`) y sigue con elementos de longitud variable:
 
 | bytes | significado |
 |---|---|
-| `83 <usage> <delay> <usage> 00 00` | toque de tecla, 6 B, lleva su propio soltar (`85` aparece en el `first aid` del fabricante y se acepta al leer) |
-| `83 <usage>` / `82 <usage>` | tecla abajo / tecla arriba, 2 B cada uno |
-| `81 <code>` / `01 <code>` | botón del ratón abajo / arriba, `f1`/`f2`/`f3` = izquierdo/central/derecho |
+| `83 <usage> <delay> <usage>` | toque de tecla, **4 B**: pulsa, mantiene `delay` ms, suelta — lleva su soltar dentro, así que no puede quedarse pegada. El `00 00` que las capturas de una sola tecla dejan detrás (`01 00 83 14 0a 14 00 00`) es el relleno de ceros del registro de 8 B, **no parte del paso**: el flujo de varios pasos del fabricante va de `83 1a 62 1a` directo a `7f 00`. `85` y `82` son el mismo paso con otro primer byte (los dos salen en capturas del fabricante) y se aceptan al leer |
+| `81 <usage>` / `01 <usage>` | tecla abajo / arriba, 2 B cada uno (`kd_q` mantiene con veinte `81 14`, `tap_q` los empareja `81 14 01 14`); el par `83`/`82` para abajo/arriba era una mala lectura del toque y sólo se lee |
+| `81 <code>` / `01 <code>` | botón del ratón abajo / arriba, `f1`/`f2`/`f3` = izquierdo/central/derecho; un **clic** es el par `81 f3 01 f3`, 4 B (como lo escribe el editor del fabricante) |
 | `01 f6 <x16> <y16>` | mover, int16 con signo |
 | `81 f8 <v16>` / `01 f8 <v16>` | fijar / restaurar DPI, 4 B: `v` = dpi/200 en el mismo campo de 16 bits que el `.dat` guarda en sus bytes 2–3 (`81 f8 04 00` = 800) |
 | `01 f9 <…>` | paso LED (carga útil sin descifrar, de solo lectura en el configurador) |
@@ -407,7 +407,7 @@ recuento declarado que no cuadre con el flujo hace que el firmware lo lea mal.
 | modo en la UI | lo que se escribe | tamaño | comportamiento |
 |---|---|---|---|
 | **mantener al pulsar** (por defecto) | acción `0x2E`, ranura `01 94 ff 00 00 <addr> 04 00 0A 00`, flujo `01 00` + 20× `81 <usage>` | 42 B | **mantiene**: la tecla baja al apretar el botón —con el auto-repeat del sistema, como una tecla real— y sube al soltarlo |
-| **un toque** | acción `0x2D`, tipo `0x02`, flujo `01 00 83 <usage> <delay> <usage> 00 00` (la macro `map` del fabricante) | 8 B | un toque por pulsación; lleva su soltar dentro, así que no puede quedarse pegada |
+| **un toque** | acción `0x2D`, tipo `0x02` (pulsar + soltar = 2 órdenes), flujo `01 00 83 <usage> <delay> <usage>` (la macro `map` del fabricante sin su relleno) | 6 B | un toque por pulsación; lleva su soltar dentro, así que no puede quedarse pegada |
 | **toques mientras se mantiene** | acción `0x2D`, tipo `0x80 \| 2·pares`, flujo `01 00` + pares `81 <usage> 01 <usage>` (captura `tap_q`) | 2 + 4·pares | toques mientras se mantiene el botón; cada par suelta antes del siguiente |
 
 El mantener es la forma del propio fabricante —veinte copias **y** `0x2E` es exactamente lo que
@@ -417,12 +417,12 @@ Capacidad dentro de los 192 B de arena, con la alineación de 8 bytes que espera
 | modo | bytes por tecla | teclas que caben |
 |---|---|---|
 | mantener | 42 | **4** |
-| un toque | 8 | 24 (el ratón solo tiene 10 botones, así que todos) |
+| un toque | 6 | 32 (el ratón solo tiene 10 botones, así que todos) |
 | toques mientras se mantiene | 2 + 4·pares (18 con 4 pares, alineado a 24) | 8 |
 
 Las macros comparten esa arena con las teclas, así que el límite son bytes y no pasos: una macro
-ocupa `2 B + sus pasos` (alineado a 8), o sea que una macro de 21 toques son 128 B y dejan sitio
-para una sola tecla mantenida (42 B). Un flujo que no cabe no se escribe: el botón conserva su
+ocupa `2 B + sus pasos` (alineado a 8), o sea que una macro de 21 toques son 86 B → 88 B y dejan
+sitio para dos teclas mantenidas (42 B cada una). Un flujo que no cabe no se escribe: el botón conserva su
 acción anterior y la tabla avisa con `No room for button N…`; la pestaña Macros dice cuánto de los
 192 B hay en uso.
 
@@ -447,7 +447,7 @@ retardos, hasta 21 pasos (`MAX_STEPS`), y deja el paso LED de solo lectura porqu
 está descifrada.
 
 El ancho de cada paso depende del tipo, así que se lee por tipo y nunca con un paso fijo:
-`81 <code>`/`01 <code>` 2 B, `83 <usage> <delay> <usage> 00 00` 6 B, `01 f6 <x16> <y16>` 6 B,
+`81 <code>`/`01 <code>` 2 B, `81 f3 01 f3` un clic 4 B, `83 <usage> <delay> <usage>` 4 B, `01 f6 <x16> <y16>` 6 B,
 `81|01 f8 <v16>` 4 B, `01 f9 <…>` 4 B y el retardo 2 B. Todo elemento ocupa un número par de bytes,
 así que el cuerpo de un flujo siempre es par y el recuento de palabras del tipo es exacto. Con el
 retardo viejo de 3 bytes (impar) una macro de «Run until release» declaraba `ceil(len/2)` palabras,

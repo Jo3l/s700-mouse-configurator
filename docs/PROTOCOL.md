@@ -382,9 +382,9 @@ followed by variable-length elements:
 
 | bytes | meaning |
 |---|---|
-| `83 <usage> <delay> <usage> 00 00` | key tap, 6 B, carries its own release (`85` appears in the vendor's `first aid` and is accepted when reading) |
-| `83 <usage>` / `82 <usage>` | key down / key up, 2 B each |
-| `81 <code>` / `01 <code>` | mouse button down / up, `f1`/`f2`/`f3` = left/middle/right |
+| `83 <usage> <delay> <usage>` | key **tap**, 4 B: press, hold `delay` ms, release — it carries its own release, so it cannot stick. The `00 00` that the single-key captures show behind it (`01 00 83 14 0a 14 00 00`) is the zero padding of the 8 B record, **not part of the step**: the vendor's own multi-step flow has `83 1a 62 1a` straight into `7f 00`. `85` and `82` are the same step with another first byte (both appear in the vendor's captures) and are accepted when reading |
+| `81 <usage>` / `01 <usage>` | key down / up, 2 B each (`kd_q` holds with twenty `81 14`, `tap_q` pairs them `81 14 01 14`); the old `83`/`82` pair for down/up was a misreading of the tap and is only read back |
+| `81 <code>` / `01 <code>` | mouse button down / up, `f1`/`f2`/`f3` = left/middle/right; a **click** is the pair `81 f3 01 f3`, 4 B (the way the vendor's editor writes it) |
 | `01 f6 <x16> <y16>` | move, signed int16 |
 | `81 f8 <v16>` / `01 f8 <v16>` | DPI set / restore, 4 B: `v` = dpi/200 in the same 16-bit field the `.dat` keeps in its bytes 2–3 (`81 f8 04 00` = 800) |
 | `01 f9 <…>` | LED step (payload not decoded, read-only in the configurator) |
@@ -394,17 +394,26 @@ Keys are **HID usages** (`0x04` A, `0x14` Q, `0x1A` W, `0xE1` LShift). The vendo
 Windows virtual-key codes and converts them when it uploads the flow (§5-quinquies).
 
 The type byte is **decoded**: bit 7 marks the run-until-release family and the low seven bits are
-the number of 2-byte words of the flow body — the flow length is stored nowhere else, so that is
-how the firmware knows where it ends. Twelve captures agree: 20 `81 <usage>` words → `0x94`, a
-54-byte nine-tap macro → `0x9b`, 13 down/up pairs → `0x9a`. A declared word count that does not
-match the flow makes the firmware misread it.
+the number of **orders** the flow carries — what the firmware walks, two bytes at a time. An *order*
+is one action of the vendor's editor: a press counts 1, and a tap or a click counts **2** because it
+is a press and its release (the `map` macro is one tap and its type is `0x02`; `hold1step` is two
+taps plus four delays and its type is `0x88`). Every flow is made of even-length steps, so the count
+is also the body length in 2-byte words for flows of 2-byte steps only, which is why the two
+readings agree in the captures: 20 `81 <usage>` → `0x94`, 13 down/up pairs → `0x9a`.
+
+Declaring **fewer** orders than the flow carries is not harmless: the firmware stops when the count
+runs out, in the middle of the macro. That was the bug that cut a `W, F5, right click, F6, …` macro
+after F6 — 15 steps declared (one per tap) for 20 real orders, so it stopped 10 bytes early.
+Declaring a couple more is tolerated (the single-tap key mode has always declared `0x0a` over a
+6-byte flow), so `macroRecord()` writes the exact order count for `Repeat On`/`until Click` and the
+word count (`0x80 | words`, always ≥ orders) for `run until release`.
 
 ### The three ways to put a key on a button — all measured on the mouse
 
 | mode in the UI | what is written | size | behaviour |
 |---|---|---|---|
 | **hold while pressed** (default) | action `0x2E`, slot `01 94 ff 00 00 <addr> 04 00 0A 00`, flow `01 00` + 20× `81 <usage>` | 42 B | **holds**: the key goes down when the button is pressed — with the system's auto-repeat, like a real key — and comes up when it is released |
-| **tap once** | action `0x2D`, slot type `0x02`, flow `01 00 83 <usage> <delay> <usage> 00 00` (the vendor's `map` macro) | 8 B | one tap per press; it carries its own release, so it can never stick |
+| **tap once** | action `0x2D`, slot type `0x02` (press + release = 2 orders), flow `01 00 83 <usage> <delay> <usage>` (the vendor's `map` macro without its padding) | 6 B | one tap per press; it carries its own release, so it can never stick |
 | **tap while held** | action `0x2D`, slot type `0x80 \| 2·pairs`, flow `01 00` + pairs of `81 <usage> 01 <usage>` (the `tap_q` capture) | 2 + 4·pairs | taps while the button is held; each pair releases before the next one |
 
 The hold is the vendor's own shape — twenty copies **and** `0x2E` is exactly what the `kd_shift`
@@ -414,12 +423,12 @@ Capacity inside the 192 B arena, with the 8-byte alignment the firmware expects:
 | mode | bytes per key | keys that fit |
 |---|---|---|
 | hold | 42 | **4** |
-| tap once | 8 | 24 (the mouse only has 10 buttons, so all of them) |
+| tap once | 6 | 32 (the mouse only has 10 buttons, so all of them) |
 | tap while held | 2 + 4·pairs (18 with 4 pairs, padded to 24) | 8 |
 
 Macros share that arena with the keys, so the limit is bytes and not steps: a macro takes
-`2 B + its steps` (padded to 8), i.e. a 21-step tap macro is 128 B and leaves room for one held key
-(42 B) and nothing else. A flow that does not fit is not written: the button keeps its previous
+`2 B + its steps` (padded to 8), i.e. a 21-tap macro is 86 B → 88 B and leaves room for two held keys
+(42 B each) besides. A flow that does not fit is not written: the button keeps its previous
 action and the table shows `No room for button N…`; the Macros tab prints how much of the 192 B is
 in use.
 
@@ -443,7 +452,7 @@ DPI set/restore and delays, up to 21 steps (`MAX_STEPS`), and leaves the LED ste
 its payload is not decoded.
 
 Step widths are type-dependent, so parse by type, never by a fixed stride: `81 <code>`/`01 <code>`
-2 B, `83 <usage> <delay> <usage> 00 00` 6 B, `01 f6 <x16> <y16>` 6 B, `81|01 f8 <v16>` 4 B,
+2 B, `83 <usage> <delay> <usage>` 4 B, `01 f6 <x16> <y16>` 6 B, `81|01 f8 <v16>` 4 B,
 `01 f9 <…>` 4 B and the delay 2 B. Every element is an even number of bytes, so a flow body is
 always even and the word count of the type is exact. With the old, odd 3-byte delay a
 run-until-release macro declared `ceil(len/2)` words — one more than it had.

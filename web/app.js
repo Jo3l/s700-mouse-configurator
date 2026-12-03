@@ -4,7 +4,7 @@
 import * as g6 from "./g6.js";
 import {
   readConfig, applyEdits, planWrites, hexdump, ACTIONS, MEDIA_CHOICES, DPI_CHOICES, BUTTON_LABEL, BUTTONS,
-  macroValue, macroStream, MAX_STEPS, readLed, arenaUsage,
+  macroValue, macroStream, parseMacroStream, MAX_STEPS, readLed, arenaUsage,
 } from "./core.js";
 import {
   LED_EFFECTS, LED_DIRECTIONS, LED_REACT_NAMES, LED_MAX, LED_USER_COUNT, LED_DPI_COUNT,
@@ -896,9 +896,59 @@ function paintMacroBytes(m) {
     : "stream: no steps yet";
 }
 
+// ------------------------------------------------- the flow as text
+// A macro is a flow of bytes, so the preview IS the macro: copying it out and
+// pasting it into another browser (or another machine) rebuilds the same steps,
+// read with the same parser the mouse image goes through.
+const macroStreamText = m => g6.toHex(macroStream(m)).replace(/(..)/g, "$1 ").trim();
+let streamShown = null;          // which macro the message line is talking about
+
+function streamMsg(text, warn) {
+  const el = $("macroStreamMsg");
+  el.textContent = text;
+  el.className = "hint mono" + (warn ? " warn" : "");
+}
+
+function copyMacroStream() {
+  const m = macroById(macroSel);
+  if (!m) return;
+  const text = macroStreamText(m);
+  const box = $("macroStreamIn");
+  box.value = text;
+  box.select();
+  // the clipboard API needs a secure context (https, file://, the native host).
+  // When it is not there the flow is left selected, so Ctrl+C is one keystroke.
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(
+      () => streamMsg(`${text.split(" ").length} bytes copied`),
+      () => streamMsg("press Ctrl+C: the flow is selected", true));
+  } else streamMsg("press Ctrl+C: the flow is selected");
+}
+
+function usePastedStream() {
+  const m = macroById(macroSel);
+  if (!m) return;
+  const r = parseMacroStream($("macroStreamIn").value);
+  if (r.error) { streamMsg("cannot read that flow: " + r.error, true); return; }
+  const count = Math.max(1, Math.min(999, r.count));
+  const steps = r.steps;
+  // the mode is not in the stream: the macro keeps its own
+  const bytes = macroStream({ repeat: m.repeat || "on", count, steps }).length;
+  editMacro(m.id, mm => { mm.steps = steps; mm.count = count; });
+  renderMacroForm();
+  renderMacroList();
+  const mm = macroById(macroSel);
+  if (mm) paintMacroBytes(mm);
+  paintMacroSpace();
+  streamMsg(`${steps.length} step${steps.length === 1 ? "" : "s"} · ${bytes} B in the block`,
+    bytes > g6.STREAM_SIZE);
+}
+
 function renderMacroForm() {
   const m = macroById(macroSel);
   if (!m) macroSel = null;
+  // a note about the previous macro's stream does not belong to this one
+  if ((m && m.id) !== streamShown) { streamShown = m && m.id; streamMsg(""); }
   $("macroEmpty").hidden = !!m;
   $("macroForm").hidden = !m;
   if (!m) return;
@@ -932,7 +982,7 @@ function renderMacroForm() {
     kindSel.onchange = () => {
       const defaults = {
         key: { kind: "key", usage: 0x04, delay: 10 },
-        mouse: { kind: "mouse", button: "left", dir: "down" },
+        mouse: { kind: "mouse", button: "left", dir: "click" },
         move: { kind: "move", x: 0, y: 10 },
         dpi: { kind: "dpi", dpi: 800, reset: false },
         delay: { kind: "delay", ms: 10 },
@@ -1006,10 +1056,12 @@ function renderMacroForm() {
       }
       b.onchange = () => { editMacro(m.id, mm => { mm.steps[i].button = b.value; }); renderMacroForm(); };
       const d = document.createElement("select");
-      for (const [v, label] of [["down", "Down"], ["up", "Up"]]) {
+      // Click first: a press without its release leaves the button down for the
+      // rest of the macro, which is what people built by accident
+      for (const [v, label] of [["click", "Click"], ["down", "Down"], ["up", "Up"]]) {
         const o = document.createElement("option");
         o.value = v; o.textContent = label;
-        if ((st.dir || "down") === v) o.selected = true;
+        if ((st.dir || "click") === v) o.selected = true;
         d.appendChild(o);
       }
       d.onchange = () => { editMacro(m.id, mm => { mm.steps[i].dir = d.value; }); renderMacroForm(); };
@@ -1355,6 +1407,9 @@ for (const r of document.querySelectorAll('input[name="macroRepeat"]')) {
     renderMacroForm();
   };
 }
+$("btnMacroCopy").onclick = copyMacroStream;
+$("btnMacroPaste").onclick = usePastedStream;
+$("macroStreamIn").onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); usePastedStream(); } };
 $("macroCount").oninput = () => {
   const m = macroById(macroSel);
   if (!m) return;
