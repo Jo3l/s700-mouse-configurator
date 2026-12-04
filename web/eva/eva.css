@@ -362,7 +362,14 @@ pre#hex,pre#macroBytes,pre#device,#device{
   margin:0;padding:12px;background:var(--void);border:1px solid var(--rule);font-size:11px;line-height:1.5;
   max-height:280px;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--rule-hi) var(--void);
 }
-pre#macroBytes{white-space:pre-wrap;word-break:break-all;color:var(--phos-dim);margin-top:12px}
+pre#macroBytes{white-space:pre-wrap;word-break:break-all;color:var(--phos-dim);margin-top:12px;padding-right:44px}
+/* the flow block is read-only text: the icon over it copies, the button pastes */
+.macro-bytes{position:relative}
+.macro-bytes .copy-icon{position:absolute;top:5px;right:6px;display:grid;place-items:center;
+  width:28px;height:28px;padding:0;line-height:1;background:var(--void);color:var(--phos-dim);
+  border:1px solid var(--rule-hi)}
+.macro-bytes .copy-icon:hover:not(:disabled){background:var(--phos);color:var(--ink);border-color:var(--phos)}
+.macro-bytes .copy-icon svg{display:block}
 pre#log{margin:0;padding:10px 14px;background:var(--void);border-top:1px solid var(--rule);
   font-size:10.5px;color:var(--phos-dim);max-height:200px;min-height:72px;overflow:auto}
 pre::-webkit-scrollbar{width:8px}

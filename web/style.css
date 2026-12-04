@@ -33,7 +33,7 @@ header .spacer { flex: 1; }
 .tabs button:hover:not(:disabled) { color: var(--fg); border-color: transparent; border-bottom-color: var(--line); }
 .tabs button[aria-selected="true"] { color: var(--fg); border-bottom-color: var(--acc); background: none; }
 button:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
-main { max-width: 980px; margin: 0 auto; padding: 18px 20px 60px; }
+main { margin: 0 auto; padding: 18px 20px 60px; }
 .tabpanel { display: grid; gap: 16px; }
 .tabpanel[hidden] { display: none; }
 section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
@@ -232,10 +232,20 @@ input[type="range"] { accent-color: var(--acc); }
 .macro-step .chk { font-size: 11px; color: var(--dim); display: inline-flex; gap: 4px; align-items: center; }
 .macro-step .move { padding: 3px 7px; font-size: 11px; line-height: 1; }
 .macro-step .drop { margin-left: auto; padding: 3px 8px; font-size: 12px; line-height: 1; }
+/* the flow block is read-only text: the icon over it copies, the button pastes.
+   There is no input to select, so the bytes stay where the user reads them. */
+.macro-bytes { position: relative; }
 pre#macroBytes {
   background: #0f1115; border: 1px solid var(--line); border-radius: 8px; margin: 10px 0 0;
-  padding: 8px 10px; font-size: 11px; color: #b9c2d0; white-space: pre-wrap; word-break: break-all;
+  padding: 8px 40px 8px 10px; font-size: 11px; color: #b9c2d0; white-space: pre-wrap; word-break: break-all;
 }
+.macro-bytes .copy-icon {
+  position: absolute; top: 4px; right: 4px; display: grid; place-items: center;
+  width: 26px; height: 26px; padding: 0; border-radius: 6px; line-height: 1;
+  background: #171a20; color: var(--dim); border: 1px solid var(--line);
+}
+.macro-bytes .copy-icon:hover:not(:disabled) { color: var(--fg); border-color: var(--acc); }
+.macro-bytes .copy-icon svg { display: block; }
 
 /* ---------------------------------------------------------------- modal */
 .modal{position:fixed;inset:0;background:rgba(18,22,32,.55);display:flex;align-items:center;

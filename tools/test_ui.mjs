@@ -93,12 +93,14 @@ check("Apply sits after the colours, at the foot of Lighting",
   lightsPanel.indexOf('id="ledDpi"') < lightsPanel.indexOf('id="btnApplyLeds"') &&
   /whole configuration/.test(lightsPanel), "order in the Lighting panel");
 inPanel(macrosPanel, ["macroList", "btnMacroNew", "macroName", "macroSteps", "btnMacroAddStep",
-  "btnMacroDelete", "macroBytes", "macroStreamIn", "btnMacroCopy", "btnMacroPaste", "macroStreamMsg",
+  "btnMacroDelete", "macroBytes", "btnMacroCopy", "btnMacroPaste", "macroStreamMsg",
   "btnApplyMacros", "macroApplyState"], "the macro editor sits in Macros");
-check("the flow box copies out and pastes in",
-  /function copyMacroStream\(/.test(app) && /function usePastedStream\(/.test(app) &&
-  /parseMacroStream\(/.test(app) && /btnMacroCopy"\)\.onclick/.test(app) &&
-  /btnMacroPaste"\)\.onclick/.test(app));
+check("the flow is copied from an icon over its own block and pasted from the clipboard",
+  !/id="macroStreamIn"/.test(html) && /class="macro-bytes"/.test(html) &&
+  /class="copy-icon"/.test(html) && /btnMacroPaste[^>]*>Paste from clipboard</.test(html) &&
+  /function copyMacroStream\(/.test(app) && /function pasteMacroStream\(/.test(app) &&
+  /parseMacroStream\(/.test(app) && /clipboard\.readText/.test(app) &&
+  /btnMacroCopy"\)\.onclick/.test(app) && /btnMacroPaste"\)\.onclick/.test(app));
 inPanel(backupPanel, ["btnBackup", "btnRestore", "fileRestore", "btnLoadSaved", "btnForget", "storageState"], "export/import + browser storage sit in Backup");
 inPanel(debugPanel, ["log", "hex", "device", "pauseMs", "btnConnectAll", "btnCopy"], "debug material sits in the Debug tab");
 check("order: configuration, then profiles, then DPI",
@@ -114,6 +116,12 @@ check("app.js wires the tabs and the new actions",
   /function selectTab\(/.test(app) && /initTabs\(\);/.test(app) &&
   /btnDefaults"\)\.onclick/.test(app) && /function importConfig\(/.test(app) && /function scheduleAutosave\(/.test(app));
 const css = readFileSync(new URL("../web/style.css", import.meta.url), "utf8");
+check("the copy icon sits in the corner of the flow block",
+  /\.macro-bytes \{ position: relative; \}/.test(css) &&
+  /\.macro-bytes \.copy-icon \{[^}]*position: absolute; top: 4px; right: 4px/.test(css) &&
+  /pre#macroBytes \{[^}]*padding: 8px 40px 8px 10px/.test(css));
+check("the page is not capped to a column (user's call)",
+  !/main \{[^}]*max-width/.test(css));
 check("diagram numbers reuse the table badge",
   (app.match(/badge\.className = "num-badge"/g) || []).length === 2 &&
   /\.num-badge \{/.test(css) && /\.diagram \.hot \.num-badge/.test(css));

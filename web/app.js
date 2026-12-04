@@ -381,7 +381,7 @@ function markRow(n, on) {
 function render() {
   // The image is painted WITH the pending changes: otherwise, on repaint the select
   // goes back to the mouse value and the change looks like it was not made.
-  const cfg = readConfig(imgNow(), state.macros);
+  const cfg = readConfig(imgNow(), state.macros, state.edits.buttons || {});
 
   const prof = $("profiles");
   prof.textContent = "";
@@ -788,7 +788,7 @@ const newMacroId = () => "m" + Date.now().toString(36) + Math.random().toString(
 const macroById = id => state.macros.find(m => m.id === id) || null;
 const macroUsers = (cfg, id) => cfg.buttons.filter(b => b.action === macroValue(id)).map(b => b.i + 1);
 
-function cfgNow() { return readConfig(imgNow(), state.macros); }
+function cfgNow() { return readConfig(imgNow(), state.macros, state.edits.buttons || {}); }
 
 function saveMacros() {
   if (!store.saveMacros(state.macros)) setStatus("could not save the macros in this browser", "warn");
@@ -797,7 +797,7 @@ function saveMacros() {
 // The buttons that already ran this macro are reassigned so Apply rewrites their
 // stream: the bytes live in the image and do not follow edits to the definition.
 function touchMacroUsers(id, before) {
-  const cfg = readConfig(applyEdits(state.mem, state.edits, before), before);
+  const cfg = readConfig(applyEdits(state.mem, state.edits, before), before, state.edits.buttons || {});
   const users = cfg.buttons.filter(b => b.action === macroValue(id));
   if (!users.length) return;
   for (const b of users) state.edits.buttons = { ...state.edits.buttons, [b.i]: macroValue(id) };
@@ -896,12 +896,13 @@ function paintMacroBytes(m) {
     : "stream: no steps yet";
 }
 
-// ------------------------------------------------- the flow as text
-// A macro is a flow of bytes, so the preview IS the macro: copying it out and
-// pasting it into another browser (or another machine) rebuilds the same steps,
-// read with the same parser the mouse image goes through.
+// ------------------------------------------- the flow as text, with no field
+// A macro is a flow of bytes, so the preview IS the macro: the icon over it
+// copies that hex and Paste reads it back with the same parser the mouse image
+// goes through, so a macro travels between machines (and between skins).
 const macroStreamText = m => g6.toHex(macroStream(m)).replace(/(..)/g, "$1 ").trim();
 let streamShown = null;          // which macro the message line is talking about
+let pasteArm = null;             // the Ctrl+V listener, armed when the API is blocked
 
 function streamMsg(text, warn) {
   const el = $("macroStreamMsg");
@@ -909,26 +910,73 @@ function streamMsg(text, warn) {
   el.className = "hint mono" + (warn ? " warn" : "");
 }
 
+// The Clipboard API needs a secure context (https, localhost, the native host,
+// file://). On plain http the read is refused, so the paste button asks for the
+// keystroke and catches it once instead of leaving an input on the page.
+function disarmPaste() {
+  if (!pasteArm) return;
+  document.removeEventListener("paste", pasteArm, true);
+  pasteArm = null;
+}
+
+function armPaste() {
+  disarmPaste();
+  streamMsg("press Ctrl+V to paste the flow", true);
+  const onPaste = e => {
+    const text = e.clipboardData && e.clipboardData.getData("text");
+    if (!text || !text.trim()) return;
+    e.preventDefault();
+    disarmPaste();
+    applyStream(text);
+  };
+  pasteArm = onPaste;
+  document.addEventListener("paste", onPaste, true);
+}
+
+// Last resort for the copy side: the API is blocked, so borrow the old
+// execCommand path with a textarea that is never added to the layout.
+function legacyCopy(text) {
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.setAttribute("readonly", "");
+  ta.style.cssText = "position:fixed;top:0;left:-9999px;opacity:0";
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch { ok = false; }
+  ta.remove();
+  return ok;
+}
+
 function copyMacroStream() {
   const m = macroById(macroSel);
   if (!m) return;
+  if (!m.steps.length) { streamMsg("no steps to copy yet", true); return; }
   const text = macroStreamText(m);
-  const box = $("macroStreamIn");
-  box.value = text;
-  box.select();
-  // the clipboard API needs a secure context (https, file://, the native host).
-  // When it is not there the flow is left selected, so Ctrl+C is one keystroke.
+  const copied = `${m.steps.length} step${m.steps.length === 1 ? "" : "s"} copied (${text.split(" ").length} B)`;
+  const fallback = () => streamMsg(legacyCopy(text) ? copied
+    : "clipboard blocked: select the flow above and press Ctrl+C", true);
   if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(text).then(
-      () => streamMsg(`${text.split(" ").length} bytes copied`),
-      () => streamMsg("press Ctrl+C: the flow is selected", true));
-  } else streamMsg("press Ctrl+C: the flow is selected");
+    navigator.clipboard.writeText(text).then(() => streamMsg(copied), fallback);
+  } else fallback();
 }
 
-function usePastedStream() {
+async function pasteMacroStream() {
   const m = macroById(macroSel);
   if (!m) return;
-  const r = parseMacroStream($("macroStreamIn").value);
+  disarmPaste();
+  let text = null;
+  if (navigator.clipboard && navigator.clipboard.readText) {
+    try { text = await navigator.clipboard.readText(); } catch { text = null; }
+  }
+  if (text === null) { armPaste(); return; }   // refused: ask for Ctrl+V instead
+  applyStream(text);
+}
+
+function applyStream(text) {
+  const m = macroById(macroSel);
+  if (!m) return;
+  const r = parseMacroStream(text);
   if (r.error) { streamMsg("cannot read that flow: " + r.error, true); return; }
   const count = Math.max(1, Math.min(999, r.count));
   const steps = r.steps;
@@ -948,7 +996,7 @@ function renderMacroForm() {
   const m = macroById(macroSel);
   if (!m) macroSel = null;
   // a note about the previous macro's stream does not belong to this one
-  if ((m && m.id) !== streamShown) { streamShown = m && m.id; streamMsg(""); }
+  if ((m && m.id) !== streamShown) { streamShown = m && m.id; disarmPaste(); streamMsg(""); }
   $("macroEmpty").hidden = !!m;
   $("macroForm").hidden = !m;
   if (!m) return;
@@ -1419,8 +1467,7 @@ for (const r of document.querySelectorAll('input[name="macroRepeat"]')) {
   };
 }
 $("btnMacroCopy").onclick = copyMacroStream;
-$("btnMacroPaste").onclick = usePastedStream;
-$("macroStreamIn").onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); usePastedStream(); } };
+$("btnMacroPaste").onclick = pasteMacroStream;
 $("macroCount").oninput = () => {
   const m = macroById(macroSel);
   if (!m) return;

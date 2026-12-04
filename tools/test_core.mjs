@@ -690,5 +690,38 @@ check("macro is not offered as an editable option", mb.action === null);
     clamped[0x20] >> 4 === 0 && clamped[0x21] >> 4 === 15 && clamped[0x22] >> 4 === 12, hx(clamped, 0x20, 3));
 }
 
+// --- two macros with the same steps -----------------------------------------
+// The image keeps the flow, not the macro's id, so two saved macros that share
+// their steps are indistinguishable in the bytes. While editing, the assignment
+// the user has just made decides the name; from the image alone each button
+// claims a different macro instead of both claiming the first one (a rename
+// then has to show up on the button that runs it).
+{
+  const twins = [
+    { id: "ma", name: "first", steps: [{ kind: "key", usage: 0x2b, delay: 5 }] },
+    { id: "mb", name: "second", steps: [{ kind: "key", usage: 0x2b, delay: 5 }] },
+  ];
+  const img = applyEdits(liftedImage(), { buttons: { 3: "xma", 9: "xmb" } }, twins);
+  const pend = { 3: "xma", 9: "xmb" };
+  const shown = readConfig(img, twins, pend);
+  check("twins: the pending assignment keeps its own macro on each button",
+    shown.buttons[3].action === "xma" && shown.buttons[9].action === "xmb",
+    shown.buttons[3].action + "," + shown.buttons[9].action);
+  const alone = readConfig(img, twins);
+  check("twins: from the image alone the two buttons claim one macro each",
+    alone.buttons[3].action === "xma" && alone.buttons[9].action === "xmb",
+    alone.buttons[3].action + "," + alone.buttons[9].action);
+  const renamed = twins.map(m => (m.id === "mb" ? { ...m, name: "renamed" } : m));
+  const after = readConfig(img, renamed, { 9: "xmb" });
+  check("twins: renaming a macro shows on the button that runs it",
+    after.buttons[9].action === "xmb" && after.buttons[9].actionName === "Macro: renamed",
+    String(after.buttons[9].actionName));
+  const huge = [{ id: "mh", name: "huge", steps: Array.from({ length: 60 }, () => ({ usage: 4, delay: 10 })) }];
+  const nofit = applyEdits(liftedImage(), { buttons: { 9: "xmh" } }, huge);
+  check("twins: a macro that did not fit is not shown as assigned",
+    readConfig(nofit, huge, { 9: "xmh" }).buttons[9].action !== "xmh",
+    String(readConfig(nofit, huge, { 9: "xmh" }).buttons[9].action));
+}
+
 console.log(`${ok} checks passed${bad ? ", " + bad + " FAILED" : ""}`);
 if (bad) process.exitCode = 1;

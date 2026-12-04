@@ -437,8 +437,13 @@ export function applyLed(img, led) {
   return img;
 }
 
-export function readConfig(mem, macros = []) {
+export function readConfig(mem, macros = [], pending = {}) {
   const profile = (mem[0x0001] >> 5) & 3;
+  // The image holds the flow, not the macro's id: identity has to come from the
+  // steps, and two saved macros can share them. Whoever is claimed here is not
+  // offered again, so a duplicate flow does not give the same name to two
+  // buttons.
+  const claimed = new Set();
   const buttons = BUTTONS.map(({ i, name }) => {
     const addr = buttonAddr(i, profile);
     const code = addr === undefined ? null : mem[addr];
@@ -458,7 +463,15 @@ export function readConfig(mem, macros = []) {
       const hold = slot === undefined ? null : readHoldKey(mem, slot);
       const rep = slot === undefined || hold ? null : readRepeatKey(mem, slot);
       const ms = slot === undefined ? null : readMacroStream(mem, i);
-      const hit = ms && macros.find(m => sameSteps(m.steps, ms.steps));
+      // While editing, the assignment the user just made wins: it is the only
+      // place the macro's id exists (the image keeps the flow alone), and two
+      // macros with the same steps would otherwise read back as the first one.
+      const pend = macros.find(m => macroValue(m.id) === pending[i]);
+      const hit = hold || rep ? null : ms && (pend && sameSteps(pend.steps, ms.steps)
+        ? pend
+        : macros.find(m => !claimed.has(m.id) && sameSteps(m.steps, ms.steps)) ||
+          macros.find(m => sameSteps(m.steps, ms.steps)));
+      if (hit) claimed.add(hit.id);
       if (hold) { value = "k" + hold.usage; label = "Key: " + keyName(hold.usage) + " (hold)"; }
       else if (rep) { value = "k" + rep.usage; label = "Key: " + keyName(rep.usage) + " (repeat)"; }
       else if (hit) { value = macroValue(hit.id); label = "Macro: " + (hit.name || "(unnamed)"); }
