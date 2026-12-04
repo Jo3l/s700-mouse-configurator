@@ -13,6 +13,8 @@ on:
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
+# Un `deploy-pages` que falla sin mensaje suele ser transitorio: se relanza
+# tocando este fichero (el job vuelve a empaquetar y desplegar).
 permissions:
   contents: read
   pages: write
