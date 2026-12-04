@@ -4,7 +4,7 @@
 import * as g6 from "./g6.js";
 import {
   readConfig, applyEdits, planWrites, hexdump, ACTIONS, MEDIA_CHOICES, DPI_CHOICES, BUTTON_LABEL, BUTTONS,
-  macroValue, macroStream, parseMacroStream, MAX_STEPS, readLed, arenaUsage,
+  macroValue, macroStream, parseMacroStream, recordToSteps, readLed, arenaUsage, arenaFlows,
 } from "./core.js";
 import {
   LED_EFFECTS, LED_DIRECTIONS, LED_REACT_NAMES, LED_MAX, LED_USER_COUNT, LED_DPI_COUNT,
@@ -571,9 +571,25 @@ function render() {
   const failed = cfg.buttons.filter(b => pending[b.i] !== undefined && b.action !== pending[b.i]);
   const warn = $("cfgWarn");
   if (failed.length) {
-    const msg = `No room for button${failed.length === 1 ? "" : "s"} ` +
-      `${failed.map(b => b.i + 1).join(", ")} in the mouse's macro block (192 B) — ` +
-      `remove a macro or key, or lower “copies per key” in Debug`;
+    // Say how big the flow is and how little is left: "no room" alone leaves the
+    // user guessing whether it is the macro, a held key or the Debug copies.
+    const arena = arenaUsage(state.mem, state.edits, state.macros);
+    // what counts is the largest free run where a flow can still start, not the
+    // sum of the holes left between small flows
+    const free = arena.largest ?? Math.max(0, arena.size - arena.bytes);
+    const why = failed.map(b => {
+      const v = String(pending[b.i] ?? "");
+      const mm = v.startsWith("x") ? macroById(v.slice(1)) : null;
+      return mm ? `button ${b.i + 1} needs ${macroStream(mm).length} B` : `button ${b.i + 1} (key)`;
+    }).join(", ");
+    // the block only carries what is assigned to a button: name it, so "no room"
+    // does not look like the list of macros in this browser
+    const held = arenaFlows(imgNow()).map(f => `button ${f.button}: ${f.bytes} B`);
+    const who = held.length
+      ? ` In use: ${held.slice(0, 4).join(", ")}${held.length > 4 ? `, +${held.length - 4} more` : ""}.`
+      : "";
+    const msg = `No room in the mouse's macro block (${arena.size} B, ${free} B free in one run): ${why}.${who} ` +
+      `Remove one, cap the pauses of the macro, or lower “copies per key” in Debug`;
     setStatus(msg, "warn");
     warn.textContent = msg;
     warn.hidden = false;
@@ -817,7 +833,9 @@ function editMacro(id, mutate) {
 }
 
 function newMacro() {
-  const m = { id: newMacroId(), name: "", repeat: "release", count: 1,
+  // `on` with count 1 is «execute once»: `release` only runs the flow while the
+  // button is held, which is what a recorded macro must not do by default.
+  const m = { id: newMacroId(), name: "", repeat: "on", count: 1,
     steps: [{ kind: "key", usage: 0x04, delay: 10 }] };
   state.macros = [...state.macros, m];
   macroSel = m.id;
@@ -866,7 +884,8 @@ function renderMacroList() {
     name.textContent = m.name || "(unnamed)";
     const meta = document.createElement("span");
     const users = macroUsers(cfg, m.id);
-    meta.textContent = `${m.steps.length} step${m.steps.length === 1 ? "" : "s"}` +
+    meta.textContent = `${m.steps.length} step${m.steps.length === 1 ? "" : "s"} · ` +
+      `${macroStream(m).length} B` +
       (users.length ? ` · button ${users.join(", ")}` : " · not assigned");
     row.append(name, meta);
     row.onclick = () => { macroSel = m.id; renderMacroList(); renderMacroForm(); };
@@ -884,16 +903,36 @@ function paintMacroSpace(cfg = cfgNow()) {
   const over = arena.wanted > arena.size;
   $("macroSpace").textContent = !used
     ? `arena ${arena.bytes} / ${arena.size} B · nothing assigned`
-    : `arena ${arena.bytes} / ${arena.size} B · ${used} step${used === 1 ? "" : "s"}` +
+    : `arena ${arena.bytes} / ${arena.size} B (${pct(arena.bytes, arena.size)}) · ` +
+      `${used} step${used === 1 ? "" : "s"}` +
       (over ? ` · needs ${arena.wanted} B` : "");
   $("macroSpace").className = "mono hint" + (over ? " warn" : "");
 }
 
+// A pause is 2 B per 254 ms (why 254 and not one bigger step: see delayChunks —
+// the firmware reads a byte >= 0x80 as an opcode, so 0x7f is the ceiling). 254 ms
+// is therefore the longest pause that still costs a single step, which is what
+// the trim button caps to.
+const TRIM_MS = 254;
+
+// The limit is the 192 B block, not a step count: a tap takes 4 B and a pause
+// 2 B per 254 ms, so a recorded macro can carry many more than 21 steps.
+function macroHasRoom(m) {
+  const steps = m.steps.concat([{ kind: "key", usage: 0x04, delay: 10 }]);
+  return macroStream({ repeat: m.repeat || "on", count: m.count ?? 1, steps }).length <= g6.STREAM_SIZE;
+}
+
+// How much of the 192 B block a macro takes, as a share: 15% leaves room for
+// five more like it, 60% for one.
+const pct = (n, of) => `${Math.round((n / of) * 100)}%`;
+
 function paintMacroBytes(m) {
   const bytes = macroStream(m);
   $("macroBytes").textContent = bytes.length
-    ? `stream ${bytes.length} B: ` + g6.toHex(bytes).replace(/(..)/g, "$1 ").trim()
+    ? `stream ${bytes.length} B · ${pct(bytes.length, g6.STREAM_SIZE)} of the block: ` +
+      g6.toHex(bytes).replace(/(..)/g, "$1 ").trim()
     : "stream: no steps yet";
+  $("macroBytes").className = "mono" + (bytes.length > g6.STREAM_SIZE ? " warn" : "");
 }
 
 // ------------------------------------------- the flow as text, with no field
@@ -992,6 +1031,152 @@ function applyStream(text) {
     bytes > g6.STREAM_SIZE);
 }
 
+// ---------------------------------------------------------------- recorder
+// The user presses the keys (and clicks) and the macro is built from them: the
+// first event starts the recording and the last one ends it, so there is no
+// pause before or after. The steps come out as ordinary steps — editable
+// afterwards, and recording again over a macro replaces its steps.
+let rec = null;                  // { raw: [...] } while the layer is up
+// e.button order in the DOM is left, middle, right — not the order this repo's
+// steps use (left, right, middle was a real bug: a right click recorded as middle).
+const REC_BUTTONS = ["left", "middle", "right"];
+
+const recStamp = e => (Number.isFinite(e.timeStamp) && e.timeStamp > 0 ? e.timeStamp : performance.now());
+
+function recLabel(st) {
+  const kind = st.kind || "key";
+  if (kind === "delay") return `pause ${st.ms} ms`;
+  if (kind === "mouse") return `mouse ${st.button} ${st.dir === "click" ? "click" : st.dir}`;
+  const dir = st.dir === "down" ? " down" : st.dir === "up" ? " up" : ` tap ${st.delay ?? 0} ms`;
+  return `${keyName(st.usage)}${dir}`;
+}
+
+function paintRecorder() {
+  const m = macroById(macroSel);
+  if (!rec || !m) return;
+  const steps = recordToSteps(rec.raw);
+  const bytes = steps.length ? macroStream({ repeat: m.repeat || "on", count: m.count ?? 1, steps }).length : 0;
+  const box = $("recSteps");
+  box.textContent = "";
+  steps.forEach((st, i) => {
+    const row = document.createElement("div");
+    row.className = "rec-step";
+    row.textContent = `${String(i + 1).padStart(2, " ")} · ${recLabel(st)}`;
+    box.appendChild(row);
+  });
+  $("recCount").textContent = steps.length
+    ? `${steps.length} step${steps.length === 1 ? "" : "s"} · ${bytes} B of ${g6.STREAM_SIZE}`
+    : "";
+  $("recCount").className = "mono hint" + (bytes > g6.STREAM_SIZE ? " warn" : "");
+  if (steps.length) $("recTitle").textContent = "Recording…";
+}
+
+function noteRecEvent() {
+  if (!rec) return;
+  if (rec.raw.length === 1) {
+    $("recMsg").textContent = "Recording — press Esc (or Stop) when you are done.";
+  }
+  paintRecorder();
+}
+
+function recKey(e) {
+  if (!rec) return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (e.type === "keydown" && (e.key === "Escape" || e.code === "Escape")) { finishRecording(); return; }
+  if (e.repeat) return;
+  const usage = usageFromEventCode(e.code);
+  if (usage === undefined) {
+    if (e.type === "keydown") {
+      $("recMsg").textContent = `“${e.code}” is not a key the mouse can run — skipped`;
+    }
+    return;
+  }
+  rec.raw.push({ t: recStamp(e), type: e.type, usage });
+  noteRecEvent();
+}
+
+function recPointer(e) {
+  if (!rec) return;
+  // the layer's own controls are not part of the macro
+  if (e.target && e.target.closest && e.target.closest("#recBar")) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const button = REC_BUTTONS[e.button];
+  if (!button) return;
+  rec.raw.push({ t: recStamp(e), type: e.type, button });
+  noteRecEvent();
+}
+
+// The right click is part of the macro, so the browser's own menu is not: it
+// would open on top of the recorder and, on the native host, take the focus.
+function recNoMenu(e) {
+  if (!rec) return;
+  e.preventDefault();
+  e.stopPropagation();
+}
+
+function startRecording() {
+  const m = macroById(macroSel);
+  if (!m) return;
+  disarmPaste();
+  rec = { raw: [] };
+  $("recTitle").textContent = "Waiting for the first key";
+  $("recMsg").textContent = m.steps.length
+    ? "Recording replaces the steps of this macro. The first key or click starts it."
+    : "The first key or click starts the recording.";
+  $("recSteps").textContent = "";
+  $("recCount").textContent = "";
+  $("recLayer").hidden = false;
+  document.addEventListener("keydown", recKey, true);
+  document.addEventListener("keyup", recKey, true);
+  document.addEventListener("mousedown", recPointer, true);
+  document.addEventListener("mouseup", recPointer, true);
+  document.addEventListener("contextmenu", recNoMenu, true);
+  window.addEventListener("blur", finishRecording);
+}
+
+function closeRecorder() {
+  document.removeEventListener("keydown", recKey, true);
+  document.removeEventListener("keyup", recKey, true);
+  document.removeEventListener("mousedown", recPointer, true);
+  document.removeEventListener("mouseup", recPointer, true);
+  document.removeEventListener("contextmenu", recNoMenu, true);
+  window.removeEventListener("blur", finishRecording);
+  $("recLayer").hidden = true;
+  rec = null;
+}
+
+function finishRecording() {
+  if (!rec) return;
+  const raw = rec.raw.slice();
+  closeRecorder();
+  const m = macroById(macroSel);
+  if (!m) return;
+  const steps = recordToSteps(raw);
+  if (!steps.length) { streamMsg("nothing recorded", true); return; }
+  editMacro(m.id, mm => { mm.steps = steps; });
+  renderMacroForm();
+  renderMacroList();
+  const mm = macroById(macroSel);
+  if (mm) paintMacroBytes(mm);
+  paintMacroSpace();
+  const bytes = mm ? macroStream(mm).length : 0;
+  // a multi-step flow in «Run until release» only plays while the button is held:
+  // say it now, with the recording still fresh, instead of after a failed test
+  const held = mm && mm.repeat === "release" && g6.macroOrders(mm.steps) > 2;
+  streamMsg(held
+    ? `${steps.length} step${steps.length === 1 ? "" : "s"} recorded · ${bytes} B — this macro is set to Run until release, so it only runs while you hold the button: pick Repeat on ×1.`
+    : `${steps.length} step${steps.length === 1 ? "" : "s"} recorded · ${bytes} B in the block`,
+  bytes > g6.STREAM_SIZE || !!held);
+}
+
+function cancelRecording() {
+  if (!rec) return;
+  closeRecorder();
+  streamMsg("recording discarded");
+}
+
 function renderMacroForm() {
   const m = macroById(macroSel);
   if (!m) macroSel = null;
@@ -1006,6 +1191,23 @@ function renderMacroForm() {
   for (const r of document.querySelectorAll('input[name="macroRepeat"]')) r.checked = r.value === repeat;
   if (document.activeElement !== $("macroCount")) $("macroCount").value = String(m.count ?? 1);
   $("macroCount").disabled = repeat !== "on";
+  // the mode is the one thing that makes a macro run only while the button is
+  // pressed, so say it in words instead of leaving it to the radio names
+  const note = $("macroRepeatNote");
+  if (note) {
+    const count = Number(m.count) || 1;
+    const many = g6.macroOrders(m.steps) > 2;
+    note.className = repeat === "release" && many ? "hint warn" : "hint";
+    note.textContent = repeat === "release"
+      ? (many
+        ? "Run until release: the mouse runs this flow only while the button is held. Use Repeat on ×1 for one-shot."
+        : "Run until release: holds while the button is pressed (the held-key recipe).")
+      : repeat === "click"
+        ? "Run until click: starts on press and stops at the next click."
+        : count === 1
+          ? "Repeat on ×1: runs the whole flow once per press."
+          : `Repeat on ×${count}: runs the whole flow ${count} times per press.`;
+  }
 
   const box = $("macroSteps");
   box.textContent = "";
@@ -1177,7 +1379,8 @@ function renderMacroForm() {
     box.appendChild(row);
   });
 
-  $("btnMacroAddStep").disabled = m.steps.length >= MAX_STEPS;
+  $("btnMacroAddStep").disabled = !macroHasRoom(m);
+  $("btnMacroTrim").disabled = !m.steps.some(st => (st.kind || "key") === "delay" && Number(st.ms) > TRIM_MS);
   paintMacroBytes(m);
 }
 
@@ -1449,7 +1652,7 @@ $("btnMacroNew").onclick = newMacro;
 $("btnMacroDelete").onclick = deleteMacro;
 $("btnMacroAddStep").onclick = () => {
   const m = macroById(macroSel);
-  if (!m || m.steps.length >= MAX_STEPS) return;
+  if (!m || !macroHasRoom(m)) return;
   editMacro(m.id, mm => mm.steps.push({ usage: 0x04, delay: 10 }));
   renderMacroForm();
 };
@@ -1466,6 +1669,23 @@ for (const r of document.querySelectorAll('input[name="macroRepeat"]')) {
     renderMacroForm();
   };
 }
+$("btnMacroTrim").onclick = () => {
+  const m = macroById(macroSel);
+  if (!m) return;
+  editMacro(m.id, mm => {
+    mm.steps = mm.steps.map(st => ((st.kind || "key") === "delay" && Number(st.ms) > TRIM_MS)
+      ? { ...st, ms: TRIM_MS } : st);
+  });
+  renderMacroForm();
+  renderMacroList();
+  const mm = macroById(macroSel);
+  if (mm) paintMacroBytes(mm);
+  paintMacroSpace();
+  streamMsg(`pauses capped at ${TRIM_MS} ms · ${mm ? macroStream(mm).length : 0} B in the block`);
+};
+$("btnMacroRecord").onclick = startRecording;
+$("btnRecStop").onclick = finishRecording;
+$("btnRecCancel").onclick = cancelRecording;
 $("btnMacroCopy").onclick = copyMacroStream;
 $("btnMacroPaste").onclick = pasteMacroStream;
 $("macroCount").oninput = () => {

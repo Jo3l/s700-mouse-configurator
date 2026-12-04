@@ -443,7 +443,7 @@ de la arena exactamente 8 bytes por macro insertada, así que **todo flujo empie
 bytes**; un flujo en un desplazamiento desalineado resuelve al registro equivocado (eso, junto con el
 byte del desplazamiento, es lo que mantenía vivo el «todos los botones ejecutan el primer flujo»). El
 configurador escribe toques de tecla, botones del ratón, movimiento XY, DPI fijar/restaurar y
-retardos, hasta 21 pasos (`MAX_STEPS`), y deja el paso LED de solo lectura porque su carga útil no
+retardos (los pasos que quepan en el bloque de 192 B), y deja el paso LED de solo lectura porque su carga útil no
 está descifrada.
 
 El ancho de cada paso depende del tipo, así que se lee por tipo y nunca con un paso fijo:

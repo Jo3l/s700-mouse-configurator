@@ -127,10 +127,10 @@ main{position:relative;z-index:2;max-width:1320px;margin:0 auto;padding-top:56px
 .sec:last-of-type{border-bottom:0}
 .in{position:relative}
 @media (min-width:900px){.in{padding-inline:var(--rail)}}
-.ghost{position:absolute;right:0;top:clamp(24px,5vh,54px);font-family:var(--f-jp);font-weight:800;
+div.ghost{position:absolute;right:0;top:clamp(24px,5vh,54px);font-family:var(--f-jp);font-weight:800;
   font-size:clamp(90px,13vw,200px);color:transparent;-webkit-text-stroke:1px var(--rule-hi);line-height:1;
   pointer-events:none;user-select:none}
-@media (min-width:900px){.ghost{right:var(--rail)}}
+@media (min-width:900px){div.ghost{right:var(--rail)}}
 
 /* ---------- typography ---------- */
 .disp{font-family:var(--f-disp);font-weight:900;text-transform:uppercase;line-height:.84;letter-spacing:-.005em;margin:0}
@@ -370,6 +370,25 @@ pre#macroBytes{white-space:pre-wrap;word-break:break-all;color:var(--phos-dim);m
   border:1px solid var(--rule-hi)}
 .macro-bytes .copy-icon:hover:not(:disabled){background:var(--phos);color:var(--ink);border-color:var(--phos)}
 .macro-bytes .copy-icon svg{display:block}
+
+/* recorder: the whole page out of the way while it captures real events */
+.rec-layer{position:fixed;inset:0;z-index:90;display:grid;place-items:center;padding:24px;
+  background:rgba(4,6,4,.9)}
+.rec-layer[hidden]{display:none}
+.rec-box{width:min(600px,100%);max-height:86vh;overflow:auto;background:var(--void);
+  border:1px solid var(--alarm);border-left:3px solid var(--alarm);padding:20px 22px}
+.rec-kick{margin:0;display:flex;align-items:center;gap:9px;font-family:var(--f-mono);font-size:10px;
+  letter-spacing:.22em;text-transform:uppercase;color:var(--alarm)}
+.rec-kick::before{content:"";width:9px;height:9px;border-radius:50%;background:var(--alarm);
+  box-shadow:0 0 10px var(--alarm);animation:recBlink 1s steps(2,end) infinite}
+@keyframes recBlink{50%{opacity:.15}}
+.rec-box h3{margin:8px 0 4px;font-family:var(--f-disp);font-size:20px;letter-spacing:.1em;
+  text-transform:uppercase;color:var(--paper)}
+.rec-steps{margin:14px 0 8px;padding:10px 12px;display:grid;gap:4px;min-height:44px;max-height:34vh;
+  overflow:auto;background:var(--ink);border:1px solid var(--rule)}
+.rec-step{font-family:var(--f-mono);font-size:11px;letter-spacing:.04em;color:var(--phos-dim);white-space:pre}
+.rec-bar{margin-top:14px}
+.rec-layer .hint{font-size:11.5px}
 pre#log{margin:0;padding:10px 14px;background:var(--void);border-top:1px solid var(--rule);
   font-size:10.5px;color:var(--phos-dim);max-height:200px;min-height:72px;overflow:auto}
 pre::-webkit-scrollbar{width:8px}
@@ -408,7 +427,7 @@ footer.foot{position:relative;z-index:2;display:flex;flex-wrap:wrap;justify-cont
 /* ---------- narrow ---------- */
 @media (max-width:899px){
   main{padding-top:44px}
-  .ghost{display:none}
+  div.ghost{display:none}
   .rail-r{right:6px}
   .rail-r button .l{display:none}
   .rail-r button .k{width:26px;font-size:12px}
@@ -455,7 +474,7 @@ h3.sub{
 }
 .panel > .body > h3.sub:first-child{margin-top:0}
 /* the kanji ghost, behind the text that sits on top */
-.ghost{-webkit-text-stroke:1px var(--rule);opacity:.85;z-index:0}
+div.ghost{-webkit-text-stroke:1px var(--rule);opacity:.85;z-index:0}
 .hero-head .meta{position:relative;z-index:2}
 .hero-head .kick{position:relative;z-index:2}
 /* the HUD state, in the bottom bar */
@@ -469,7 +488,7 @@ html::-webkit-scrollbar-track{background:var(--void)}
 html::-webkit-scrollbar-thumb{background:var(--rule-hi);border:2px solid var(--void)}
 
 /* the ghost kanji does not fight the text in front of it */
-.ghost{opacity:.5}
+div.ghost{opacity:.5}
 .hero-head .meta{background:linear-gradient(90deg,rgba(5,5,5,0) 0%,rgba(5,5,5,.9) 35%);padding-left:28px}
 
 /* the Function column's select: the caret close to the text */
@@ -585,7 +604,7 @@ html::-webkit-scrollbar-thumb{background:var(--rule-hi);border:2px solid var(--v
 #panelMacros .sec-h{color:var(--alarm)}
 #panelMacros .sec-h .alt{color:var(--hazard)}
 #panelMacros .lede{color:#d9c3bc}
-#panelMacros .ghost{-webkit-text-stroke-color:#4a1a15;opacity:.6}
+#panelMacros div.ghost{-webkit-text-stroke-color:#4a1a15;opacity:.6}
 #panelMacros .panel{border-color:#3d1613;
   background:linear-gradient(180deg,rgba(255,45,22,.05),rgba(5,6,5,.9) 55%)}
 #panelMacros .panel::before,#panelMacros .panel::after{border-color:var(--alarm)}
@@ -623,7 +642,7 @@ html::-webkit-scrollbar-thumb{background:var(--rule-hi);border:2px solid var(--v
 /* the warning band keeps its size: only what hangs below it is compacted */
 #alert .bleed{display:block;margin:0}
 #alert .in{padding-inline:clamp(16px,4vw,56px);position:relative}
-#alert .ghost{top:-4px;font-size:clamp(44px,5.4vw,78px);opacity:.55}
+#alert div.ghost{top:-4px;font-size:clamp(44px,5.4vw,78px);opacity:.55}
 
 /* one line: kicker, number and pattern — the tall column of the design is gone */
 #alert .head{display:flex;align-items:center;flex-wrap:wrap;gap:8px 24px;margin-top:2px}

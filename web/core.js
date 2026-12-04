@@ -102,6 +102,72 @@ const sameSteps = (a, b) => {
   return x.every((s, i) => JSON.stringify(s) === JSON.stringify(y[i]));
 };
 
+// ---------------------------------------------------------------- recording
+// A recording is the user's own key/click sequence: the first event starts it
+// and the last one ends it, so the macro carries no pause before or after. What
+// comes back is an ordinary step list (taps, held keys, clicks and the pauses
+// between them) that the editor can still change afterwards.
+export const REC_TAP_MAX = 250;   // shorter than this, a press is one tap step (4 B)
+export const REC_GAP_MAX = 2000;  // longest pause kept: every 254 ms costs 2 B
+
+const REC_MODIFIER = usage => usage >= 0xe0 && usage <= 0xe7;
+const recId = e => (e.type === "keydown" || e.type === "keyup" ? "k" + e.usage : "m" + e.button);
+
+// events: [{ t, type: "keydown"|"keyup"|"mousedown"|"mouseup", usage?, button? }]
+// in the order they happened, `t` being a monotonic timestamp in ms.
+export function recordToSteps(events, opts = {}) {
+  const tapMax = opts.tapMax ?? REC_TAP_MAX;
+  const gapMax = opts.gapMax ?? REC_GAP_MAX;
+  const evs = (events || []).filter(e => e && Number.isFinite(e.t)).slice().sort((a, b) => a.t - b.t);
+  if (!evs.length) return [];
+  const end = evs[evs.length - 1].t;
+  const open = new Map();        // presses waiting for their release
+  const acts = [];               // { t0, t1, step }
+
+  const close = (e, releaseAt) => {
+    const held = Math.max(0, Math.round(releaseAt - e.t));
+    if (e.usage !== undefined) {
+      // A modifier is never a tap: releasing it inside the step would drop it
+      // before the key it is meant to modify.
+      if (held <= tapMax && !REC_MODIFIER(e.usage)) {
+        acts.push({ t0: e.t, t1: releaseAt, step: { kind: "key", usage: e.usage, delay: held } });
+      } else {
+        acts.push({ t0: e.t, t1: e.t, step: { kind: "key", usage: e.usage, dir: "down" } });
+        acts.push({ t0: releaseAt, t1: releaseAt, step: { kind: "key", usage: e.usage, dir: "up" } });
+      }
+    } else if (held <= tapMax) {
+      acts.push({ t0: e.t, t1: releaseAt, step: { kind: "mouse", button: e.button, dir: "click" } });
+    } else {
+      acts.push({ t0: e.t, t1: e.t, step: { kind: "mouse", button: e.button, dir: "down" } });
+      acts.push({ t0: releaseAt, t1: releaseAt, step: { kind: "mouse", button: e.button, dir: "up" } });
+    }
+  };
+
+  for (const e of evs) {
+    const id = recId(e);
+    if (e.type === "keydown" || e.type === "mousedown") {
+      if (!open.has(id)) open.set(id, e);   // the auto-repeat does not start it twice
+    } else if (open.has(id)) {
+      close(open.get(id), e.t);
+      open.delete(id);
+    }
+  }
+  // still held when the recording stops: released at whatever the last event was
+  for (const e of open.values()) close(e, end);
+
+  acts.sort((a, b) => a.t0 - b.t0);
+  const steps = [];
+  let prev = acts.length ? acts[0].t0 : 0;   // nothing is written before the first action
+  for (const a of acts) {
+    // a sub-millisecond gap would be a step that writes nothing: no phantom rows
+    const ms = Math.min(Math.round(a.t0 - prev), gapMax);
+    if (ms > 0) steps.push({ kind: "delay", ms });
+    steps.push(a.step);
+    prev = Math.max(prev, a.t1);
+  }
+  return steps;
+}
+
 // Does a step start here? Only used to tell the `00 00` that an old build left
 // behind a tap from the zero padding that closes a flow.
 const stepLooks = (mem, p) =>
@@ -513,8 +579,11 @@ export function settingsForCode(code) {
 }
 
 // Ranges of block 0x400 already used by other macros (so they are not clobbered).
-function usedStream(mem, skip) {
-  const used = [];
+// The flows that really sit in the 0x400 block, one entry per button: the only
+// walk of the image, so the arena readout, the "no room" warning and the list of
+// what is taking the space cannot disagree.
+function usedFlows(mem, skip = []) {
+  const out = [];
   for (const k of Object.keys(MEDIA_SLOT).map(Number)) {
     if (skip.includes(k)) continue;
     if (!MACRO_CODES.includes(mem[KEY_ADDR[k]])) continue;
@@ -522,21 +591,29 @@ function usedStream(mem, skip) {
     if (mem[slot] !== 0x01 || mem[slot + 2] !== 0xff) continue;   // type 0x02/0x94/0x9a/0x9b
     const off = macroOffset(mem, slot);
     const len = mem[slot + 8] | (mem[slot + 9] << 8);
-    if (len) {
-      // the record declares 0x0A but a held-key flow takes 2 + 2·N
-      // (42 B with the twenty of the vendor); its pre-expanded flows
-      // (type ≥ 0x80) reach 0x38
-      const type = mem[slot + 1];
-      const hold = readHoldKey(mem, slot);
-      const flow = parseMacroFlow(mem, slot);
-      const rep = hold ? null : readRepeatKey(mem, slot);
-      const size = hold ? hold.len : rep ? rep.len
-        : (flow && flow.steps.length ? flow.bytes.length
-          : Math.max(len, (type & 0x80) ? 0x38 : len));
-      used.push([off, off + size]);
-    }
+    if (!len) continue;
+    // the record declares 0x0A but a held-key flow takes 2 + 2·N
+    // (42 B with the twenty of the vendor); its pre-expanded flows
+    // (type ≥ 0x80) reach 0x38
+    const type = mem[slot + 1];
+    const hold = readHoldKey(mem, slot);
+    const flow = parseMacroFlow(mem, slot);
+    const rep = hold ? null : readRepeatKey(mem, slot);
+    const size = hold ? hold.len : rep ? rep.len
+      : (flow && flow.steps.length ? flow.bytes.length
+        : Math.max(len, (type & 0x80) ? 0x38 : len));
+    out.push({ k, off, size, kind: hold ? "hold key" : rep ? "repeat key" : "macro" });
   }
-  return used;
+  return out;
+}
+
+function usedStream(mem, skip) {
+  return usedFlows(mem, skip).map(f => [f.off, f.off + f.size]);
+}
+
+// What is taking the 192 B, per button, so a "no room" can name it.
+export function arenaFlows(mem) {
+  return usedFlows(mem).map(f => ({ button: f.k + 1, bytes: f.size, kind: f.kind }));
 }
 
 // Lifts the macro library above the button flow block (0x400–0x4BF). The
@@ -602,7 +679,24 @@ export function arenaUsage(mem, edits = {}, macros = []) {
     wanted: Math.ceil(wanted / STEP_LEN) * STEP_LEN,
     size: STREAM_SIZE,
     flows: used.length,
+    // Flows start on 8-byte boundaries, so the free space is not one number:
+    // what decides whether a flow fits is the largest run where one can start.
+    // Eight 10 B flows leave 116 B "free" but only 64 B in one piece.
+    largest: largestFree(used),
   };
+}
+
+function largestFree(used) {
+  const ranges = used.slice().sort((a, b) => a[0] - b[0]);
+  let best = 0, cursor = 0;
+  for (const [a, b] of ranges) {
+    const start = Math.ceil(cursor / STEP_LEN) * STEP_LEN;
+    if (start < a) best = Math.max(best, a - start);
+    cursor = Math.max(cursor, b);
+  }
+  const start = Math.ceil(cursor / STEP_LEN) * STEP_LEN;
+  if (start < STREAM_SIZE) best = Math.max(best, STREAM_SIZE - start);
+  return best;
 }
 
 // Applies the edits onto a copy of the mouse image: profile, buttons (basic

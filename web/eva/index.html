@@ -218,7 +218,8 @@
         <div class="macro-editor">
           <p class="hint" id="macroEmpty">
             No macro selected. A macro is a short sequence of key presses the mouse runs on its own
-            when you assign it to a button — create one with <b>New macro</b>.
+            when you assign it to a button — create one with <b>New macro</b>, or record it with
+            <b>Record</b>.
           </p>
           <div id="macroForm" hidden>
             <div class="macro-head">
@@ -242,9 +243,14 @@
               mode lives inside the macro, not in the button's action byte
               (<span class="mono">docs/PROTOCOL.md</span> §5-ter).
             </p>
+            <p class="hint" id="macroRepeatNote"></p>
             <div class="macro-steps" id="macroSteps"></div>
             <div class="row" style="margin-top:10px">
               <button id="btnMacroAddStep">Add step</button>
+              <button id="btnMacroRecord" type="button"
+                      title="Record keys and clicks from this window">● Record</button>
+              <button id="btnMacroTrim" type="button" disabled
+                      title="Cap every pause at 254 ms (the longest one a single step holds)">Cap pauses at 254 ms</button>
             </div>
             <div class="macro-bytes">
               <pre class="mono" id="macroBytes"></pre>
@@ -273,9 +279,12 @@
         </div>
         <p class="hint" style="margin-bottom:0">
           To use a macro, pick it in the <b>Function</b> column of the Configuration tab — macro slots
-          are only mapped in profile 1, like media and keyboard keys. Macros live in this browser and
-          reach the mouse with <b>Apply</b>, sharing the mouse's 192 B flow block with the keys: a
-          held key takes 42 B and a macro takes its own length, so they add up.
+          are only mapped in profile 1, like media and keyboard keys. <b>A macro that is not assigned
+          to a button takes no room in the mouse</b>: it stays in this browser and only travels with
+          <b>Apply</b> once a button runs it. The ones that do share the mouse's 192 B flow block with
+          the keys, and each costs its own flow: a tap is 4 B, a held key 42 B, and a pause 2 B per
+          254 ms — so a recording, which carries the pauses of whoever recorded it, is longer than the
+          same keys typed by hand.
         </p>
       </div>
     </section>
@@ -511,6 +520,28 @@
       </p>
     </div>
   </section>
+</div>
+
+<div class="rec-layer" id="recLayer" hidden>
+  <div class="rec-box">
+    <p class="rec-kick">Recording</p>
+    <h3 id="recTitle">Waiting for the first key</h3>
+    <p class="hint" id="recMsg">The first key or click starts the recording.</p>
+    <div class="rec-steps" id="recSteps"></div>
+    <p class="mono hint" id="recCount"></p>
+    <p class="hint">
+      The recording ends with your last event: no pause is added before or after. The browser
+      keeps some combinations for itself (<span class="mono">Ctrl+W</span>,
+      <span class="mono">Ctrl+T</span>, <span class="mono">Ctrl+Shift+I</span>,
+      <span class="mono">F11</span>…) so they are not recorded, and a key already held when you
+      start is missed. Pauses longer than 2 s are shortened. Stop with
+      <span class="mono">Esc</span>.
+    </p>
+    <div class="row rec-bar" id="recBar">
+      <button id="btnRecStop" class="primary" type="button">Stop &amp; use</button>
+      <button id="btnRecCancel" class="ghost" type="button">Discard</button>
+    </div>
+  </div>
 </div>
 
 <div class="modal" id="keyModal" hidden>

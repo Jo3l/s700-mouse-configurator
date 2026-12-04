@@ -432,6 +432,13 @@ Macros share that arena with the keys, so the limit is bytes and not steps: a ma
 action and the table shows `No room for button N…`; the Macros tab prints how much of the 192 B is
 in use.
 
+**A flow in `Run until release` only plays while the button is held.** The record's type carries bit 7
+(`0x80 | words`) and the action byte is `0x2E`; the firmware starts the flow on press and cuts it on
+release. It is the right mode for a one-shot held key, and the wrong one for anything recorded: a
+90 B / 44-order flow written that way never finishes. `Repeat on` with count **1** is «execute once»
+(action `0x2D`, type = orders, `2C` for that macro), and it is the default the editor now gives a new
+macro.
+
 ### The action byte says what it launches, not how it repeats
 
 `0x2D` is the **inline** macro (the path the vendor's `Convert K1 to a macro` takes, into the
@@ -448,7 +455,7 @@ Multi-step macros are the same arena record. The vendor moves its own arena cont
 bytes per inserted macro, so **every flow starts on an 8-byte boundary**; a flow on an unaligned
 offset resolves to the wrong record (that, together with the offset byte, is what kept "every macro
 button plays the first flow" alive). The configurator writes key taps, mouse buttons, XY movement,
-DPI set/restore and delays, up to 21 steps (`MAX_STEPS`), and leaves the LED step read-only because
+DPI set/restore and delays (as many steps as fit the 192 B block), and leaves the LED step read-only because
 its payload is not decoded.
 
 Step widths are type-dependent, so parse by type, never by a fixed stride: `81 <code>`/`01 <code>`

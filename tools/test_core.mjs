@@ -1,7 +1,7 @@
 // Decode the memory image the vendor tool wrote and check the config view.
 import { readFileSync } from "node:fs";
 import * as g6 from "../web/g6.js";
-import { readConfig, readLed, planWrites, applyEdits, applyLed, settingsForCode, DPI_CHOICES, MEDIA_CHOICES, arenaUsage, parseMacroFlow, parseMacroStream } from "../web/core.js";
+import { readConfig, readLed, planWrites, applyEdits, applyLed, settingsForCode, DPI_CHOICES, MEDIA_CHOICES, arenaUsage, arenaFlows, parseMacroFlow, parseMacroStream, recordToSteps, REC_TAP_MAX, REC_GAP_MAX, macroStream } from "../web/core.js";
 import { LED_EFFECTS, LED_DIRECTIONS, LED_REACT_NAMES } from "../web/g6.js";
 import { MEDIA_SLOT, MEDIA } from "../web/g6.js";
 
@@ -433,6 +433,9 @@ check("macro is not offered as an editable option", mb.action === null);
     JSON.stringify(g6.delayChunks({ ms: 1000 })) === "[127,127,127,119]", JSON.stringify(g6.delayChunks({ ms: 1000 })));
   check("delay: 100 ms is a single step of 50 units",
     JSON.stringify(g6.delayChunks({ ms: 100 })) === "[50]", JSON.stringify(g6.delayChunks({ ms: 100 })));
+check("delay: a pause is clamped at 10 s like the vendor tool (min(ms, 0x2710))",
+    JSON.stringify(g6.delayChunks({ ms: 12000 })) === JSON.stringify([...Array(39).fill(127), 47]),
+    JSON.stringify(g6.delayChunks({ ms: 12000 })));
   check("delay: a 300 ms pause is 2 orders, not 1",
     g6.macroOrders([{ kind: "delay", ms: 300 }]) === 2, String(g6.macroOrders([{ kind: "delay", ms: 300 }])));
   check("delay: both waits read back as 300 ms", (() => {
@@ -721,6 +724,134 @@ check("macro is not offered as an editable option", mb.action === null);
   check("twins: a macro that did not fit is not shown as assigned",
     readConfig(nofit, huge, { 9: "xmh" }).buttons[9].action !== "xmh",
     String(readConfig(nofit, huge, { 9: "xmh" }).buttons[9].action));
+}
+
+// --- what really sits in the 192 B block -------------------------------------
+// Only the flows of the buttons: a macro that is not assigned takes no room, and
+// the readout names what does.
+{
+  const twins = [{ id: "m1", name: "two taps", repeat: "release",
+    steps: [{ kind: "key", usage: 4, delay: 60 }, { kind: "delay", ms: 250 }, { kind: "key", usage: 5, delay: 60 }] }];
+  check("arena: a factory image has nothing in the block", arenaFlows(liftedImage()).length === 0,
+    JSON.stringify(arenaFlows(liftedImage())));
+  const one = applyEdits(liftedImage(), { buttons: { 3: "xm1" } }, twins);
+  check("arena: the assigned macro is the only thing listed",
+    JSON.stringify(arenaFlows(one)) === JSON.stringify([{ button: 4, bytes: 12, kind: "macro" }]),
+    JSON.stringify(arenaFlows(one)));
+  check("arena: a macro in the list that no button runs is not in the block",
+    arenaFlows(applyEdits(liftedImage(), {}, [...twins, { id: "m9", name: "unused", steps: twins[0].steps }])).length === 0);
+  const keys = applyEdits(liftedImage(), { buttons: { 3: "k04", 4: "k05" }, keyMode: "hold" }, []);
+  check("arena: held keys are named too, and cost their 42 B",
+    JSON.stringify(arenaFlows(keys)) === JSON.stringify([
+      { button: 4, bytes: 42, kind: "hold key" }, { button: 5, bytes: 42, kind: "hold key" },
+    ]), JSON.stringify(arenaFlows(keys)));
+  // eight 10 B flows: 80 B of data but 128 B of slots, so the biggest hole is 64 B.
+  // This is why a macro of 80 B does not fit a block that reads "80 / 192 B".
+  const tiny = Array.from({ length: 8 }, (_, i) => ({ id: "t" + i, name: "t" + i, repeat: "release",
+    steps: [{ kind: "key", usage: 0x1a, delay: 50 }, { kind: "delay", ms: 508 }] }));
+  const eight = {};
+  for (let i = 0; i < 8; i++) eight[i] = "xt" + i;
+  const packed = arenaUsage(liftedImage(), { buttons: eight }, tiny);
+  check("arena: eight small flows leave 80 B used but only 64 B in one run",
+    packed.bytes === 80 && packed.flows === 8 && packed.largest === 64, JSON.stringify(packed));
+  check("arena: a factory image has its whole block in one run", arenaUsage(liftedImage(), {}, []).largest === 192);
+
+  const u = arenaUsage(one, {}, twins);
+  check("arena: the readout and the list agree byte for byte",
+    u.bytes === arenaFlows(one).reduce((n, f) => n + f.bytes, 0));
+}
+
+// --- recording a macro from real events --------------------------------------
+// The first event starts the macro and the last one ends it (no pause before or
+// after), and what comes out is an ordinary step list: taps, held keys, clicks
+// and the pauses between them.
+{
+  const D = (t, type, usage) => ({ t, type, usage });
+  const C = (t, type, button) => ({ t, type, button });
+  const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+  const tapA = [{ t: 0, type: "keydown", usage: 0x04 }, { t: 60, type: "keyup", usage: 0x04 }];
+  check("record: a short press is one tap step with its hold",
+    eq(recordToSteps(tapA), [{ kind: "key", usage: 0x04, delay: 60 }]),
+    JSON.stringify(recordToSteps(tapA)));
+
+  const two = [D(0, "keydown", 0x04), D(60, "keyup", 0x04), D(200, "keydown", 0x05), D(260, "keyup", 0x05)];
+  check("record: the pause between two taps is a delay step",
+    eq(recordToSteps(two), [
+      { kind: "key", usage: 0x04, delay: 60 },
+      { kind: "delay", ms: 140 },
+      { kind: "key", usage: 0x05, delay: 60 },
+    ]), JSON.stringify(recordToSteps(two)));
+  check("record: no leading or trailing pause, and 12 B for two taps",
+    recordToSteps(two)[0].kind === "key" && recordToSteps(two).at(-1).kind === "key" &&
+    macroStream({ steps: recordToSteps(two) }).length === 12,
+    String(macroStream({ steps: recordToSteps(two) }).length));
+
+  const held = [D(0, "keydown", 0x04), D(400, "keyup", 0x04)];
+  check("record: a long press becomes down + pause + up",
+    eq(recordToSteps(held), [
+      { kind: "key", usage: 0x04, dir: "down" },
+      { kind: "delay", ms: 400 },
+      { kind: "key", usage: 0x04, dir: "up" },
+    ]), JSON.stringify(recordToSteps(held)));
+
+  const ctrlC = [D(0, "keydown", 0xe0), D(100, "keydown", 0x06), D(180, "keyup", 0x06), D(400, "keyup", 0xe0)];
+  check("record: a modifier stays down around the key it modifies",
+    eq(recordToSteps(ctrlC), [
+      { kind: "key", usage: 0xe0, dir: "down" },
+      { kind: "delay", ms: 100 },
+      { kind: "key", usage: 0x06, delay: 80 },
+      { kind: "delay", ms: 220 },
+      { kind: "key", usage: 0xe0, dir: "up" },
+    ]), JSON.stringify(recordToSteps(ctrlC)));
+  check("record: a modifier is never written as a tap, however short",
+    eq(recordToSteps([D(0, "keydown", 0xe1), D(20, "keyup", 0xe1)]), [
+      { kind: "key", usage: 0xe1, dir: "down" },
+      { kind: "delay", ms: 20 },
+      { kind: "key", usage: 0xe1, dir: "up" },
+    ]));
+
+  check("record: the pause is capped so a coffee break does not fill the block",
+    eq(recordToSteps([D(0, "keydown", 4), D(50, "keyup", 4), D(5000, "keydown", 5), D(5050, "keyup", 5)])[1],
+      { kind: "delay", ms: REC_GAP_MAX }));
+
+  check("record: two clicks in the same instant leave no empty pause step",
+    eq(recordToSteps([C(0, "mousedown", "left"), C(0, "mouseup", "left"),
+                      C(0, "mousedown", "right"), C(0, "mouseup", "right")]), [
+      { kind: "mouse", button: "left", dir: "click" },
+      { kind: "mouse", button: "right", dir: "click" },
+    ]));
+  check("record: a click is one step, a long press is down + pause + up",
+    eq(recordToSteps([C(0, "mousedown", "left"), C(80, "mouseup", "left")]),
+      [{ kind: "mouse", button: "left", dir: "click" }]) &&
+    eq(recordToSteps([C(0, "mousedown", "right"), C(400, "mouseup", "right")]), [
+      { kind: "mouse", button: "right", dir: "down" },
+      { kind: "delay", ms: 400 },
+      { kind: "mouse", button: "right", dir: "up" },
+    ]));
+
+  check("record: a release with no press and an empty list record nothing",
+    recordToSteps([D(0, "keyup", 4)]).length === 0 && recordToSteps([]).length === 0);
+  check("record: the auto-repeat does not start the press twice",
+    eq(recordToSteps([D(0, "keydown", 4), D(30, "keydown", 4), D(100, "keyup", 4)]),
+      [{ kind: "key", usage: 4, delay: 100 }]));
+  check("record: a key still held at the end is released there",
+    eq(recordToSteps([D(0, "keydown", 4), D(50, "keydown", 5)]), [
+      { kind: "key", usage: 4, delay: 50 },
+      { kind: "key", usage: 5, delay: 0 },
+    ]), JSON.stringify(recordToSteps([D(0, "keydown", 4), D(50, "keydown", 5)])));
+  check("record: the step list it produces is written by the normal flow",
+    (() => {
+      const steps = recordToSteps(ctrlC);
+      const hx = [...macroStream({ repeat: "release", steps })].map(b => b.toString(16).padStart(2, "0")).join(" ");
+      return hx === "01 00 81 e0 32 00 83 06 50 06 6e 00 01 e0";
+    })(),
+    [...macroStream({ repeat: "release", steps: recordToSteps(ctrlC) })].map(b => b.toString(16).padStart(2, "0")).join(" "));
+  check("record: a tap under tapMax is still a tap at the limit", (() => {
+    const at = recordToSteps([D(0, "keydown", 4), D(REC_TAP_MAX, "keyup", 4)]);
+    const over = recordToSteps([D(0, "keydown", 4), D(REC_TAP_MAX + 1, "keyup", 4)]);
+    return at.length === 1 && at[0].delay === REC_TAP_MAX && over.length === 3;
+  })());
 }
 
 console.log(`${ok} checks passed${bad ? ", " + bad + " FAILED" : ""}`);

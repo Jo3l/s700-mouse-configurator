@@ -516,8 +516,12 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(Number(v) || 0
 // A pause of `ms` in the 2 ms units the mouse counts with, in chunks the
 // firmware accepts. 0x7f is the ceiling: 127 × 2 = 254 ms.
 export const DELAY_MAX_UNITS = 0x7f;
+// The vendor clamps a pause to 10 s before converting it: `min(ms, 0x2710)`
+// (decompiled from the tool, `g13 = 0x2710`), then `units = ms/unit`.
+export const DELAY_MAX_MS = 10000;
 export function delayChunks(st) {
-  const units = Math.round(Math.max(0, Number(st && st.ms) || 0) / 2);
+  const ms = Math.min(DELAY_MAX_MS, Math.max(0, Number(st && st.ms) || 0));
+  const units = Math.round(ms / 2);
   const out = [];
   for (let left = units; left > 0; left -= DELAY_MAX_UNITS) out.push(Math.min(left, DELAY_MAX_UNITS));
   return out;              // [] = a 0 ms pause, which is not written at all
