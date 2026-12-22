@@ -163,6 +163,15 @@ kernel node once (udev rule included); nothing can talk to the mouse without it.
 from the firmware. Still, **back up first** (*Backup* tab) and keep the vendor tool
 around; writing a known configuration back always recovers it.
 
+**The mouse stopped accepting changes and the vendor tool repaired it — can this tool fix it?**
+Yes. That is the mouse's recovery mode: it enumerates as `30FA:1E01` instead of
+`30FA:1540`, still works with the settings it has, and ignores writes. Connect it,
+press **Repair mouse** (it writes the vendor's 8-byte recovery header at `0x0000`
+and then the factory image) and unplug and replug the mouse; it comes back as
+`30FA:1540`, and **Apply** sends your saved configuration again
+(`docs/PROTOCOL.md` §4-bis). On Linux the udev rule in `native/99-s700-hid.rules`
+already covers both PIDs.
+
 **Do all 14 lighting effects exist?** Yes, and the tool's list is honest after all. Driven
 entry by entry, it writes 14 different settings: ids 8–15 for the first eight names, the
 same ids 8–11 again but with bit 7 of `0x33` set for the second group (Flicker, Star Trek,

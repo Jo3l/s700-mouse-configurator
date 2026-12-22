@@ -30,7 +30,7 @@ product «USB GAMING MOUSE»):
 |---|---|
 | Configuration collection | `UsagePage 0xFF01`, `Usage 0x01` |
 | Report | *feature* **report ID 7, 7 bytes of data** (8 with the ID) |
-| VID/PID accepted by the program | `0x30FA` with `0x1540` or `0x1E01` (it compares `HIDD_ATTRIBUTES` and a list of product names) |
+| VID/PID accepted by the program | `0x30FA` with `0x1540` or `0x1E01` (the second one is the recovery mode of §4-bis; it compares `HIDD_ATTRIBUTES` and a list of product names) |
 | API used | `HidD_SetFeature` / `HidD_GetFeature` on a `CreateFile(..., GENERIC_READ\|GENERIC_WRITE)` handle |
 
 > **Watch the size.** The vendor program passes a 65-byte buffer and the HID stack
@@ -124,6 +124,44 @@ upload).
 > Note the Windows detail: `receiveFeatureReport` returns the *report id* as the
 > first byte, so it has to be removed before interpreting the frame (otherwise
 > everything comes out shifted by one byte).
+
+### Recovery mode: `30FA:1E01` and the vendor's "check and repair"
+
+A unit can enumerate as `30FA:1E01` instead of `30FA:1540`. It still moves the
+cursor and runs the configuration it has, but it **ignores writes** — the
+vendor's own Apply does nothing. That is the "it stopped being programmable, and
+the original software said something was corrupt and repaired it" state. The
+vendor tool accepts both PIDs (§1) and, when enumeration returns `0x1E01`, runs
+its *check and repair* without asking: it shows `Note: The mouse function will be
+tested`, writes the header below plus the whole factory image, shows `Check and
+repair is over ,replug the mouse`, and the unit comes back as `30FA:1540` after
+the replug.
+
+```
+-> 07 18 03 00 00 00 5a 07   write 8 bytes at 0x0000:
+   07 18 03 00 00 00 5a 07    0x5a  magic
+   07 18 03 01 00 00 03 07    0x03  profile/status byte (the one at 0x0001)
+   07 18 03 02 00 00 a5 07    0xa5  validation
+   07 18 03 03 00 00 40 07    \
+   07 18 03 04 00 00 15 07     } PID 0x1540 LE16 (the *normal* PID)
+   07 18 03 05 00 00 fa 07    \
+   07 18 03 06 00 00 30 07     } VID 0x30FA LE16
+   07 18 03 07 00 00 10 07    0x10  version nibble (0x10 with factory settings)
+-> 07 18 09 00 00 00 00 07   commit at 0x0000
+-> 07 18 00 00 00 00 00 00   end
+```
+
+Then the normal image (`0x0008–0x0567`, without the separate `0x0001` write),
+end of session, and a replug. Capture: `tools/probe/repair_1e01.log`, made with
+the vendor tool under Wine and the shim answering `PID 0x1E01` (`SHIM_PID=1e01`
+in `tools/hid_shim.c`). In the binary, the enumeration routine `0x40d0d0` sets
+`0x60105c = 1` for PID `0x1540` and `0` for `0x1e01`; the connect handler calls
+`0x40aa70` (the repair routine and the only user of the two message strings)
+when that flag is `0`; and `0x412f80` branches on it at `0x413545` to write the
+8-byte header at `0x0000` instead of the 1-byte profile write at `0x0001`. The
+configurator detects the PID the same way, disables **Apply** and offers
+**Repair mouse** (header + factory image); the configuration saved in the
+browser stays there for the next Apply after the replug.
 
 ### Write: the full image or nothing (confirmed on hardware, 17/11/2026)
 

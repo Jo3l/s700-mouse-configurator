@@ -20,6 +20,22 @@ CMD_FLUSH = 0x10          # end of session
 
 PROFILE_SHIFT = 5         # status byte = 0x03 | (profile << 5)
 
+# Recovery mode: the mouse enumerates as 30FA:1E01 instead of 30FA:1540 and
+# ignores configuration writes. The vendor tool writes this 8-byte header at
+# 0x0000 before the whole image (tools/probe/repair_1e01.log); the profile byte
+# it carries is the same one that normally goes at 0x0001.
+RECOVERY_PID = 0x1E01
+VID = 0x30FA
+PID = 0x1540
+
+
+def recovery_header(profile=0):
+    return bytes([
+        0x5A, 0x03 | ((profile & 3) << PROFILE_SHIFT), 0xA5,
+        PID & 0xFF, PID >> 8, VID & 0xFF, VID >> 8,
+        0x10,
+    ])
+
 
 def frame(cmd, index=0, addr=0, data=0, length=0):
     """Build the 8-byte feature report (report id + 7 data bytes).

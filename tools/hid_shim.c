@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
+#include <stdlib.h>
 
 #define LOGFILE "Z:\\tmp\\hid.log"
 
@@ -78,9 +79,13 @@ static BOOL WINAPI my_HidP_GetCaps(void *prep, HIDP_CAPS_S *caps)
 }
 static BOOL WINAPI my_HidD_GetAttributes(HANDLE h, HIDD_ATTRIBUTES_S *a)
 {
+    /* SHIM_PID lets a pass impersonate the recovery PID (SHIM_PID=1e01): the
+     * vendor tool then runs its "check and repair" on startup. */
+    const char *env = getenv("SHIM_PID");
+    unsigned pid = env ? (unsigned)strtoul(env, NULL, 16) : 0x1540;
     a->Size = sizeof(*a);
     a->VendorID = 0x30FA;
-    a->ProductID = 0x1540;
+    a->ProductID = (WORD)pid;
     a->VersionNumber = 0x0100;
     logline("CALL GetAttributes h=%p -> vid=%04x pid=%04x", h, a->VendorID, a->ProductID);
     return TRUE;

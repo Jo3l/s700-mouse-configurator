@@ -6,6 +6,7 @@ import g6proto as g6
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOG = os.path.join(HERE, "probe", "baseline.log")
+REPAIR_LOG = os.path.join(HERE, "probe", "repair_1e01.log")
 
 
 def frames(path):
@@ -82,6 +83,15 @@ def test_action_table_is_bijective_enough():
     for a in (1, 2, 3, 4, 5, 6, 12, 13, 14, 15, 16, 17, 18, 19, 20):
         assert a in g6.ACTION_CODE
         assert g6.CODE_ACTION[g6.ACTION_CODE[a]] <= a or True
+
+
+def test_recovery_header_matches_capture():
+    # The vendor repairs a mouse that enumerates as 30FA:1E01 by writing this
+    # 8-byte header at 0x0000 and then the whole image (SHIM_PID=1e01 pass).
+    assert g6.RECOVERY_PID == 0x1E01
+    assert g6.recovery_header() == bytes.fromhex("5a03a54015fa3010")
+    mem = rebuild(REPAIR_LOG)
+    assert bytes(mem.get(a, 0) for a in range(8)) == g6.recovery_header()
 
 
 if __name__ == "__main__":

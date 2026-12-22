@@ -165,6 +165,15 @@ memoria flash aparte del firmware. Aun así, **haz una copia antes** (pestaña
 *Backup*) y ten a mano la herramienta del fabricante; volver a escribir una
 configuración conocida lo deja como estaba.
 
+**El ratón dejó de aceptar cambios y la herramienta del fabricante lo reparó — ¿esto lo arregla?**
+Sí. Es el modo de recuperación del ratón: se enumera como `30FA:1E01` en vez de
+`30FA:1540`, sigue funcionando con lo que tiene e ignora las escrituras. Conéctalo,
+pulsa **Repair mouse** (escribe la cabecera de recuperación de 8 bytes del fabricante
+en `0x0000` y después la imagen de fábrica) y desenchufa y vuelve a enchufar el ratón;
+vuelve como `30FA:1540` y **Apply** le manda otra vez tu configuración guardada
+(`docs/PROTOCOL.es.md` §4-bis). En Linux la regla udev de `native/99-s700-hid.rules`
+ya cubre los dos PIDs.
+
 **¿Existen los 14 efectos de luz?** Sí, y la lista de la herramienta es honesta. Conducida
 entrada por entrada, escribe 14 ajustes distintos: los ids 8–15 para los ocho primeros
 nombres, otra vez los ids 8–11 pero con el bit 7 de `0x33` puesto para el segundo grupo

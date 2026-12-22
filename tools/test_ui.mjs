@@ -51,6 +51,16 @@ const inPanel = (panel, ids, label) => {
   check(label, missing.length === 0, missing.join(","));
 };
 inPanel(mainPanel, ["profiles", "buttons", "dpi", "btnApply", "btnDefaults", "applyState"], "editor controls sit in Configuration");
+inPanel(mainPanel, ["recoveryBox", "recoveryText", "btnRepair", "recoveryState"], "the recovery notice sits in Configuration");
+check("recovery mode is detected by PID and repaired with the vendor header + factory image",
+  /isRecoveryDevice/.test(app) && /recoveryHeader\(\)/.test(app) &&
+  /btnRepair"\)\.onclick = repair/.test(app) && /state\.recovery/.test(app) &&
+  /WRITE_BLOCKS\.filter\(\(\[addr\]\) => addr !== 0x0001\)/.test(app) &&
+  /g6\.writeMemory\(state\.dev, 0x0000, g6\.recoveryHeader\(\)/.test(app));
+check("Apply is disabled while the mouse is in recovery mode",
+  /btnApply"\)\.disabled = !state\.dev \|\| !state\.ready \|\| state\.recovery/.test(app) &&
+  /btnApplyLeds"\)\.disabled = !state\.dev \|\| !state\.ready \|\| state\.recovery/.test(app) &&
+  /btnApplyMacros"\)\.disabled = !state\.dev \|\| !state\.ready \|\| state\.recovery/.test(app));
 inPanel(lightsPanel, ["ledMode", "ledModeRaw", "ledOptBright", "ledBright", "ledBrightVal",
   "ledOptSpeed", "ledCycle", "ledCycleVal", "ledOptSym", "ledSymmetry", "ledOptDirs", "ledDirs",
   "ledRowFeats", "ledOptReact", "ledReact", "ledHint", "secLedColours", "secLedDpi", "ledUser", "ledDpi",

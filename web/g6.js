@@ -17,6 +17,31 @@ export const USAGE_PAGE = 0xFF00;      // mouse collection (input report 6)
 export const USAGE = 0x01;
 export const CONFIG_USAGE_PAGE = 0xFF01;  // collection that holds feature report 7
 
+// The mouse can come up in a recovery state that enumerates as 30FA:1E01
+// instead of 30FA:1540: it keeps working with its stored configuration but
+// ignores writes. The vendor tool detects that PID when enumerating and runs
+// its "check and repair": the 8-byte header below at 0x0000, then the whole
+// image, then it asks to replug the mouse (tools/probe/repair_1e01.log).
+export const VID = 0x30fa;
+export const PID = 0x1540;
+export const PID_RECOVERY = 0x1e01;
+
+// Byte 1 is the profile/status byte that normally goes at 0x0001, then the PID
+// and VID as LE16; 0x5a/0xa5 frame the header and 0x10 closed it in the vendor
+// capture (factory settings). Writing it is what makes the recovery firmware
+// accept the rest of the image again.
+export function recoveryHeader(profile = 0) {
+  return Uint8Array.from([
+    0x5a, 0x03 | ((profile & 3) << 5), 0xa5,
+    PID & 0xff, PID >> 8, VID & 0xff, VID >> 8,
+    0x10,
+  ]);
+}
+
+export function isRecoveryDevice(dev) {
+  return !!dev && dev.vendorId === VID && dev.productId === PID_RECOVERY;
+}
+
 // cfg.ini K<n> -> device address holding that button's action code
 export const KEY_ADDR = { 0: 0x08, 2: 0x09, 1: 0x0a, 4: 0x0b, 3: 0x0c, 5: 0x0d, 9: 0x0e, 8: 0x0f, 6: 0x3b, 7: 0x3c };
 

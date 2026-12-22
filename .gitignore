@@ -7,6 +7,7 @@ mi-raton.json
 # logs de captura que no son el de referencia
 tools/probe/*.log
 !tools/probe/baseline.log
+!tools/probe/repair_1e01.log
 tools/probe/in.ini
 # lo que dejan los guiones de casos (cada uno con su config.ini aplicado)
 tools/probe/cases_*.json

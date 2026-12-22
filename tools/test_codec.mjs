@@ -49,4 +49,22 @@ check("dpi bytes", Buffer.from(mem.slice(0x15, 0x18)).toString("hex") === "68c12
 check("button addresses decode back to actions",
   g6.CODE_ACTION[mem[g6.KEY_ADDR[0]]] === 1 && g6.CODE_ACTION[mem[g6.KEY_ADDR[6]]] === 14);
 
+// recovery mode: the vendor repairs the 30FA:1E01 state with an 8-byte header
+// at 0x0000 and then the whole image (tools/probe/repair_1e01.log)
+const repairPath = new URL("../tools/probe/repair_1e01.log", import.meta.url);
+const repairSet = [];
+for (const line of readFileSync(repairPath, "utf8").split(/\r?\n/)) {
+  const m = /^SET ([0-9a-f]+)$/.exec(line.trim());
+  if (m) repairSet.push(Uint8Array.from(Buffer.from(m[1], "hex")));
+}
+const headerFrames = g6.writeBlock(0x0000, g6.recoveryHeader());
+check("recovery header bytes", Buffer.from(g6.recoveryHeader()).toString("hex") === "5a03a54015fa3010");
+check("recovery header write matches the vendor repair capture",
+  headerFrames.length === 10 &&
+  headerFrames.every((f, k) => f.every((b, j) => b === repairSet[k][j])));
+check("recovery PID detection",
+  g6.isRecoveryDevice({ vendorId: 0x30fa, productId: 0x1e01 }) &&
+  !g6.isRecoveryDevice({ vendorId: 0x30fa, productId: 0x1540 }) &&
+  !g6.isRecoveryDevice(null));
+
 console.log(ok + (process.exitCode ? " checks, FAILURES" : " checks passed"));

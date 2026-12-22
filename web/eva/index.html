@@ -54,6 +54,20 @@
       </div>
 
     <p class="hint err" id="intro" hidden></p>
+    <div id="recoveryBox" hidden>
+      <p class="hint warn" id="recoveryText">
+        <b>Recovery mode (30FA:1E01):</b> this mouse still works with its current settings but
+        ignores configuration writes — the state the vendor tool calls «check and repair».
+        <b>Repair mouse</b> writes the vendor's 8-byte recovery header at <span class="mono">0x0000</span>
+        and then the factory image; unplug the mouse and plug it back in afterwards (it should come
+        back as <span class="mono">30FA:1540</span>). Your saved configuration stays in this
+        browser: connect again and press <b>Apply</b> to send it.
+      </p>
+      <div class="row" style="margin-top:8px">
+        <button id="btnRepair" class="primary">Repair mouse</button>
+        <span class="mono hint" id="recoveryState" style="margin-left:auto"></span>
+      </div>
+    </div>
 
     <section class="panel">
       <div class="ph"><span>Configuration</span><span class="jp">操作</span></div>

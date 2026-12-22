@@ -19,6 +19,7 @@ const MEM_SIZE = 0x568;   // how far the vendor tool writes (0x0008–0x0567)
 const state = {
   dev: null, mem: new Uint8Array(MEM_SIZE), ready: false, dirty: false, edits: {},
   bytes: g6.DATA_LEN, pause: 2,
+  recovery: false,      // device enumerated as 30FA:1E01 (ignores writes)
   macros: [],          // list kept in this browser (see the Macros tab)
 };
 
@@ -229,7 +230,10 @@ function renderDevice() {
     ? "\n\n⚠ no feature report with id 7 in the descriptor; if reading fails, copy this diagnostic."
     : `\n\nfeature report ${g6.REPORT_ID}: ${state.bytes} bytes → frames of ${state.bytes} bytes (${state.bytes === g6.DATA_LEN ? "expected" : "unusual"})`;
   const hint = !hasVendor ? "\n⚠ this device does not declare the vendor collection 0xFF00/0xFF01" : "";
-  box.textContent = describeDevice(d) + hint + warn;
+  const rec = g6.isRecoveryDevice(d)
+    ? "\n\n⚠ recovery mode (30FA:1E01): this mouse ignores configuration writes; press Repair."
+    : "";
+  box.textContent = describeDevice(d) + hint + warn + rec;
   $("btnCopy").disabled = false;
 }
 
@@ -241,7 +245,8 @@ function openHelp(msg) {
     "operating system handing it to the browser.",
     "",
     "Linux — /dev/hidrawN belongs to root:root 0600 unless a udev rule says",
-    "otherwise. Run this once (adjust nothing if your ids are 30fa:1540):",
+    "otherwise. Run this once (adjust nothing if your ids are 30fa:1540; add a",
+    "second line with idProduct==\"1e01\" for the recovery mode):",
     "",
     "  echo 'KERNEL==\"hidraw*\", ATTRS{idVendor}==\"30fa\", ATTRS{idProduct}==\"1540\", MODE=\"0660\", TAG+=\"uaccess\"' \\",
     "    | sudo tee /etc/udev/rules.d/60-hxsj-s700.rules",
@@ -279,6 +284,9 @@ async function connect(all) {
   const filters = all
     ? [{}]
     : [
+        // A mouse in recovery mode (30FA:1E01) is listed explicitly: its
+        // collections are not needed to match it, only its PID.
+        { vendorId: g6.VID, productId: g6.PID_RECOVERY },
         { usagePage: g6.CONFIG_USAGE_PAGE, usage: g6.USAGE },
         { usagePage: g6.CONFIG_USAGE_PAGE },
         { usagePage: g6.USAGE_PAGE, usage: g6.USAGE },
@@ -309,8 +317,11 @@ async function connect(all) {
     if (!dev) throw openError || new Error("Failed to open the device");
     state.dev = dev;
     state.bytes = g6.reportBytes(dev);
+    state.recovery = g6.isRecoveryDevice(dev);
     renderDevice();
-    setStatus(`${dev.productName || "device"} connected · ${state.bytes} B report`, "ok");
+    renderRecovery();
+    if (state.recovery) setStatus("recovery mode 30fa:1e01 · press Repair", "warn");
+    else setStatus(`${dev.productName || "device"} connected · ${state.bytes} B report`, "ok");
     render();          // the Apply state depends on there being a device
     await read();
   } catch (e) {
@@ -548,12 +559,13 @@ function render() {
   $("btnDefaults").disabled = false;
   // Apply ALWAYS sends the whole image, so there do not have to be changes:
   // it also serves to dump an already saved configuration into a new mouse.
-  $("btnApply").disabled = !state.dev || !state.ready;
+  $("btnApply").disabled = !state.dev || !state.ready || state.recovery;
   $("btnBackup").disabled = !state.ready;
   $("btnRestore").disabled = false;
 
-  $("btnApplyMacros").disabled = !state.dev || !state.ready;
-  $("btnApplyLeds").disabled = !state.dev || !state.ready;
+  $("btnApplyMacros").disabled = !state.dev || !state.ready || state.recovery;
+  $("btnApplyLeds").disabled = !state.dev || !state.ready || state.recovery;
+  renderRecovery();
 
   const n = countEdits();
   const applyText = !state.ready ? "no configuration loaded"
@@ -668,6 +680,51 @@ function useCapturedKey() {
   const pick = keyModalPick, usage = keyModalUsage;
   closeKeyModal();
   pick(usage);
+}
+
+// ---------------------------------------------------------------- recovery
+// 30FA:1E01 is the state the vendor tool calls "check and repair": the mouse
+// still works with its stored configuration but ignores writes. Apply would do
+// nothing, so it is disabled and this notice + Repair take its place.
+function renderRecovery() {
+  const box = $("recoveryBox");
+  if (box) box.hidden = !state.recovery;
+}
+
+let repairing = false;
+// The vendor's sequence (tools/probe/repair_1e01.log): the 8-byte recovery
+// header at 0x0000 (it carries the profile byte 0x0001) and then the whole
+// factory image, without the standalone 1-byte profile write, and end of
+// session. The mouse only accepts configuration again after a replug.
+async function repair() {
+  if (!state.dev || !state.recovery || repairing) return;
+  repairing = true;
+  $("btnRepair").disabled = true;
+  $("recoveryState").textContent = "writing the recovery header and the factory image…";
+  setStatus("repairing: writing the recovery header and the factory image…");
+  try {
+    const img = stockImage();
+    const opts = { bytes: state.bytes, pause: state.pause };
+    const writes = g6.WRITE_BLOCKS.filter(([addr]) => addr !== 0x0001)
+      .map(([addr, len]) => ({ addr, payload: img.slice(addr, addr + len) }));
+    const total = writes.length + 2;
+    await g6.writeMemory(state.dev, 0x0000, g6.recoveryHeader(), log, opts);
+    progress(1, total);
+    for (let i = 0; i < writes.length; i++) {
+      await g6.writeMemory(state.dev, writes[i].addr, writes[i].payload, log, opts);
+      progress(i + 2, total);
+    }
+    await g6.flush(state.dev, { bytes: state.bytes });
+    progress(total, total);
+    $("recoveryState").textContent = "repair written · unplug the mouse and plug it back in, then Connect again";
+    setStatus("repair written · unplug and replug the mouse (it should come back as 30fa:1540)", "ok");
+  } catch (e) {
+    $("recoveryState").textContent = "repair error: " + (e.message || e);
+    setStatus("repair error: " + (e.message || e), "err");
+  } finally {
+    repairing = false;
+    $("btnRepair").disabled = false;
+  }
 }
 
 // ---------------------------------------------------------------- actions
@@ -1644,6 +1701,7 @@ $("btnKeyProbe").onclick = () => {
 $("btnApply").onclick = apply;
 $("btnApplyMacros").onclick = apply;
 $("btnApplyLeds").onclick = apply;
+$("btnRepair").onclick = repair;
 $("ledMode").onchange = () => setLed({ effect: Number($("ledMode").value), speed: ledSpeed });
 $("ledBright").oninput = () => setLed({ brightness: Number($("ledBright").value) });
 $("ledCycle").oninput = () => { ledSpeed = Number($("ledCycle").value); setLed({ speed: ledSpeed }); };
@@ -1767,8 +1825,11 @@ if (navigator.hid) {
         if (!dev.opened) await dev.open();
         state.dev = dev;
         state.bytes = g6.reportBytes(dev);
+        state.recovery = g6.isRecoveryDevice(dev);
         renderDevice();
-        setStatus(`${dev.productName || "device"} already authorized`, "ok");
+        renderRecovery();
+        if (state.recovery) setStatus("recovery mode 30fa:1e01 · press Repair", "warn");
+        else setStatus(`${dev.productName || "device"} already authorized`, "ok");
         await read();
       }
     } catch { /* no previous permission */ }
@@ -1776,7 +1837,10 @@ if (navigator.hid) {
 }
 
 navigator.hid?.addEventListener("disconnect", e => {
-  if (state.dev && e.device === state.dev) { state.dev = null; state.ready = false; setStatus("disconnected", "warn"); renderDevice(); render(); }
+  if (state.dev && e.device === state.dev) {
+    state.dev = null; state.ready = false; state.recovery = false;
+    setStatus("disconnected", "warn"); renderDevice(); renderRecovery(); render();
+  }
 });
 
 // ---------------------------------------------------------------- theme (Debug)
